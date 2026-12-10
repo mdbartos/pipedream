@@ -1,0 +1,286 @@
+import copy
+import numpy as np
+#from pipedream_solver._vsuperlink import numba_compute_functional_storage_volumes, numba_compute_tabular_storage_volumes, numba_add_at
+from pipedream_solver._vsuperlink import compute_step_ratio
+from pipedream_solver.callbacks import BaseCallback
+from pipedream_solver.vgrad import compute_errors, compute_gradients
+from time import perf_counter
+
+from numba import njit, prange
+from numba.types import float64, int64, uint32, uint16, uint8, boolean, UniTuple, Tuple, List, DictType, void
+
+class PerformanceTracker(BaseCallback):
+    def __init__(self, model):
+        self.step_start_time = 0.
+        self.step_end_time = 0.
+
+    @property
+    def step_time_elapsed(self):
+        result = self.step_end_time - self.step_start_time
+        return result
+
+    def __on_step_start__(self, *args, **kwargs):
+        # TODO: Need a function to save and load volumes
+        self.step_start_time = perf_counter()
+
+    def __on_step_end__(self, *args, **kwargs):
+        self.step_end_time = perf_counter()
+
+
+class CFLTracker(BaseCallback):
+    def __init__(self, model, safety_factor=1., dt_min=1., dt_max=1800):
+        self.model = model
+        self.safety_factor = safety_factor
+        self.dt_min = dt_min
+        self.dt_max = dt_max
+    
+    def cfl_timestep(self):
+        model = self.model
+        safety_factor = self.safety_factor
+        dt_min = self.dt_min
+        dt_max = self.dt_max
+        # TODO: Clean this up
+        _dx_ik = model.params_static[0]['dx_ik']
+        _dx_uk = model.params_static[0]['dx_uk']
+        _dx_dk = model.params_static[0]['dx_dk']
+        _u_ik = model.params_dynamic[0]['u_ik']
+        _u_uk = model.params_dynamic[0]['u_uk']
+        _u_dk = model.params_dynamic[0]['u_dk']
+        dt_ik = np.abs(safety_factor * _dx_ik / _u_ik).min()
+        dt_uk = np.abs(safety_factor * _dx_uk / _u_uk).min()
+        dt_dk = np.abs(safety_factor * _dx_dk / _u_dk).min()
+        dt = min(dt_ik, dt_uk, dt_dk)
+        dt = min(max(dt, dt_min), dt_max)
+        return dt
+
+
+class ErrorTracker(BaseCallback):
+    """
+    Tracks the error between the left-hand and right-hand side of each equation
+    """
+    def __init__(self, model, rtol=1e-1, atol=1e-10):
+        self.model = model
+        self.error_struct = np.dtype([
+                                      ('cont_err_j', np.float64, (model.M,)),
+                                      ('mom_err_uk', np.float64, (model.NK,)),
+                                      ('mom_err_dk', np.float64, (model.NK,)),
+                                      ('cont_err_Ik', np.float64, (model.NIk,)), 
+                                      ('mom_err_ik', np.float64, (model.Nik,)),
+                                      ('mom_err_o', np.float64, (model.n_o,)),
+                                      ('mom_err_w', np.float64, (model.n_w,)),
+                                      ('mom_err_p', np.float64, (model.n_p,))
+                                      ], align=False)
+        self.errors = np.zeros(1, dtype=self.error_struct)
+        self.active = True
+
+    def _numba_compute_error(self, *args, **kwargs):
+        # Sign convention: coefficient on state variable associated with equation should be positive
+        # TODO: This could cause problems, need to make sure this stays updated at each step
+        if self.active:
+            model = self.model
+            errors = self.errors
+            state = model.state
+            state_prev = model.state_prev
+            inputs = model.inputs
+            params_stat = model.params_static
+            params_dyn = model.params_dynamic
+            coeffs = model.coefficients
+            indexers = model.indexers
+            # TODO: Remove
+            _dt = model._dt
+            _bc = inputs[0]['bc'].astype(np.bool_)
+            _is_start = indexers[0]['is_start'].astype(np.bool_)
+            _is_end = indexers[0]['is_end'].astype(np.bool_)
+            _link_start = indexers[0]['link_start'].astype(np.bool_)
+            _link_end = indexers[0]['link_end'].astype(np.bool_)
+            # Compute errors
+            compute_errors(errors, state, state_prev, inputs, params_stat, params_dyn,
+                           coeffs, indexers, _dt, _bc, _is_start, _is_end, _link_start, _link_end)
+        else:
+            pass
+
+    def __on_step_end__(self, *args, **kwargs):
+        #self._compute_error(*args, **kwargs)
+        #self._compute_magnitudes(*args, **kwargs)
+        pass
+
+
+class ConvergenceTracker(BaseCallback):
+    def __init__(self, model, xtol=1e-6, max_learning_rate=0.5, min_learning_rate=0.01, 
+                 beta=2., line_search_iterations=100):
+        self.model = model
+        self.x_old = self._compute_prior_guess()
+        self.x_new = self._compute_next_guess()
+        self.dx = self._compute_guess_difference(self.x_old, self.x_new)
+        self.xtol = xtol
+        self.max_learning_rate = max_learning_rate
+        self.min_learning_rate = min_learning_rate
+        self.learning_rate = max_learning_rate
+        self.line_search_iterations = line_search_iterations
+        self.beta = beta
+        self.success = None
+        self.convergence_queue = []
+        self.learning_queue = []
+        self.error_queue = []
+        self.convergence_metric = np.inf
+        # NOTE: These field labels are not accurate, but work better with dx
+        self.grad_struct = np.dtype([
+                                    ('H_j', np.float64, (model.M,)),
+                                    ('Q_uk', np.float64, (model.NK,)),
+                                    ('Q_dk', np.float64, (model.NK,)),
+                                    ('h_Ik', np.float64, (model.NIk,)), 
+                                    ('Q_ik', np.float64, (model.Nik,)),
+                                    ('Q_o', np.float64, (model.n_o,)),
+                                    ('Q_w', np.float64, (model.n_w,)),
+                                    ('Q_p', np.float64, (model.n_p,))
+                                    ], align=False)
+        self.grad = np.zeros(1, dtype=self.grad_struct)
+        # TODO: Temporary
+        assert self.grad.dtype.fields == model.state.dtype.fields
+
+    def _compute_prior_guess(self):
+        x_old = self.model.state.copy()
+        return x_old
+    
+    def _compute_next_guess(self):
+        x_new = self.model.state.copy()
+        return x_new
+
+    def _compute_guess_difference(self, x_old, x_new):
+        dx = (x_new.view(np.float64) - x_old.view(np.float64)).view(x_new.dtype)
+        return dx
+
+    def _convergence_met(self, convergence_metric, xtol):
+        condition = (convergence_metric <= xtol)
+        return condition
+
+    def _set_states(self, x_old, x_new, learning_rate):
+        model = self.model
+        updated_state = ((1 - learning_rate) * x_old.view(np.float64) 
+                          + (learning_rate) * x_new.view(np.float64)).view(x_new.dtype)
+        model.state[:] = updated_state[:]
+
+    def _norm_2_squared(self, v):
+        norm_2_squared = (v.view(np.float64)**2).sum()
+        return norm_2_squared
+
+    def _numba_compute_gradients(self, errs):
+        model = self.model
+        grad = self.grad
+        inputs = model.inputs
+        params_stat = model.params_static
+        params_dyn = model.params_dynamic
+        coeffs = model.coefficients
+        indexers = model.indexers
+        # TODO: Remove
+        _dt = model._dt
+        _bc = inputs[0]['bc'].astype(np.bool_)
+        _is_start = indexers[0]['is_start'].astype(np.bool_)
+        _is_end = indexers[0]['is_end'].astype(np.bool_)
+        _link_start = indexers[0]['link_start'].astype(np.bool_)
+        _link_end = indexers[0]['link_end'].astype(np.bool_)
+        # Compute gradients
+        compute_gradients(grad, errs, params_stat, params_dyn, coeffs, indexers,
+                          _is_start, _is_end, _link_start, _link_end, _dt, _bc)
+        return grad
+    
+    def _compute_step_ratio(self, dx):
+        model = self.model
+        state = model.state
+        coefficients = model.coefficients
+        matrices = model.matrices
+        indexers = model.indexers
+        # TODO: Remove
+        _is_start = indexers[0]['is_start'].astype(np.bool_)
+        _is_end = indexers[0]['is_end'].astype(np.bool_)
+        # Compute step ratio
+        step_ratio = compute_step_ratio(dx, state, coefficients, indexers, matrices, _is_start, _is_end)
+        return step_ratio
+
+    def _compute_newton_decrement(self, grads, dx):
+        newton_decrement = -grads.view(np.float64) @ dx.view(np.float64)
+        return newton_decrement
+
+    def _compute_learning_rate(self, step_ratio):
+        max_learning_rate = self.max_learning_rate
+        min_learning_rate = self.min_learning_rate
+        threshold = 1 / self.beta
+        if step_ratio > threshold:
+            learning_rate = min(threshold / step_ratio, 1.)
+        else:
+            learning_rate = 1.
+        learning_rate = max(min(learning_rate, max_learning_rate), min_learning_rate)
+        return learning_rate
+
+    def __on_step_end__(self, H_bc=None, Q_in=None, Q_0Ik=None, u_o=None, u_w=None, u_p=None, dt=None,
+                        first_time=False, implicit=True, banded=None, first_iter=True,
+                        num_iter=1, rtol=None, atol=None, head_tol=0.0015):
+        # Perform fixed-point iteration until convergence
+        alpha = 1.
+        line_search_iterations = self.line_search_iterations
+        iter_elapsed = 1
+        if (num_iter > 0):
+            self.convergence_queue = []
+            self.learning_queue = []
+            self.error_queue = []
+            self.decrement_queue = []
+            self.success = False
+            while True:
+                # TODO: Rename this to step count
+                self.model.iter_count -= 1
+                # Get x_{k}
+                self.x_old = self._compute_prior_guess()
+                # Compute f(x_{k})
+                self.model.error_tracker._numba_compute_error()
+                err_old = self.model.error_tracker.errors
+                # Compute ∇f(x_{k})
+                self.grads = self._numba_compute_gradients(err_old)
+                err_norm_old = self._norm_2_squared(err_old) / 2
+                # Solve for model states x_{k+1} = x_{k} - ∇²f(x_{k}⁻¹ ∇f(x_{k})
+                self.model._solve_step()
+                # Get x_{k+1}
+                self.x_new = self._compute_next_guess()
+                # Get Δx
+                self.dx = self._compute_guess_difference(self.x_old, self.x_new)
+                # Compute newton decrement λ²(x_{k}) = ∇f(x_{k}) Δx
+                newton_decrement = self._compute_newton_decrement(self.grads, self.dx)
+                # Ensure step size doesn't violate CFL condition
+                self.step_ratio = self._compute_step_ratio(self.dx)
+                self.learning_rate = self._compute_learning_rate(self.step_ratio)
+                adjusted_learning_rate = max(self.learning_rate, self.min_learning_rate)
+                # Backtracking with line search
+                for _ in range(line_search_iterations):
+                    # Set model states x_{k+1} = x_{k} - α ∇²f(x_{k}⁻¹ ∇f(x_{k})
+                    self._set_states(self.x_old, self.x_new, adjusted_learning_rate)
+                    self.model._set_positive_depths()
+                    # Recompute nonlinear coefficients
+                    self.model._setup_step()
+                    # Recompute error
+                    self.model.error_tracker._numba_compute_error()
+                    err_new = self.model.error_tracker.errors
+                    err_norm_new = self._norm_2_squared(err_new) / 2
+                    if err_norm_new <= err_norm_old - 1e-4 * adjusted_learning_rate * newton_decrement:
+                        break
+                    else:
+                        adjusted_learning_rate *= 0.5
+                        if adjusted_learning_rate < self.min_learning_rate:
+                            # TODO: log a warning here...
+                            break
+                self.convergence_metric = newton_decrement
+                self.success = self._convergence_met(self.convergence_metric, self.xtol)
+                self.convergence_queue.append(self.convergence_metric)
+                self.learning_queue.append(adjusted_learning_rate)
+                self.error_queue.append(err_norm_new)
+                self.decrement_queue.append(newton_decrement)
+                iter_elapsed += 1
+                if self.success:
+                    break
+                else:
+                    if iter_elapsed < num_iter:
+                        self.model.t -= dt
+                        continue
+                    else:
+                        break
+        self.model.iter_elapsed = iter_elapsed 
+        # Enforce minimum depth
+        self.model._set_positive_depths()
