@@ -455,8 +455,8 @@ class vSuperLink(nSuperLink):
                                       ('Q_bc', np.float64, (self.M,)),  # Naming convention
                                       # Dynamic link parameters
                                       ('u_ik', np.float64, (self.Nik,)),
-                                      ('u_Ik', np.float64, (self.Nik,)), # Rename to u_Im1k
-                                      ('u_Ip1k', np.float64, (self.Nik,)),
+                                      ('u_Im1k', np.float64, (self.Nik,)), # Delete?
+                                      ('u_Ip1k', np.float64, (self.Nik,)), # Delete?
                                       ('h_ik', np.float64, (self.Nik,)),
                                       ('A_ik', np.float64, (self.Nik,)),
                                       ('Pe_ik', np.float64, (self.Nik,)),
@@ -470,6 +470,7 @@ class vSuperLink(nSuperLink):
                                       ('Pe_dik', np.float64, (self.Nik,)),
                                       ('R_dik', np.float64, (self.Nik,)),
                                       ('B_dik', np.float64, (self.Nik,)),
+                                      ('Fr_ik', np.float64, (self.Nik,)),
                                       # Dynamic link upstream end parameters
                                       ('theta_uk', np.float64, (self.NK,)),
                                       ('u_uk', np.float64, (self.NK,)),
@@ -487,6 +488,7 @@ class vSuperLink(nSuperLink):
                                       ('Pe_duk', np.float64, (self.NK,)),
                                       ('R_duk', np.float64, (self.NK,)),
                                       ('B_duk', np.float64, (self.NK,)),
+                                      ('Fr_uk', np.float64, (self.NK,)),
                                       # Dynamic link downstream end parameters
                                       ('theta_dk', np.float64, (self.NK,)),
                                       ('u_dk', np.float64, (self.NK,)),
@@ -504,6 +506,12 @@ class vSuperLink(nSuperLink):
                                       ('Pe_ddk', np.float64, (self.NK,)),
                                       ('R_ddk', np.float64, (self.NK,)),
                                       ('B_ddk', np.float64, (self.NK,)),
+                                      ('Fr_dk', np.float64, (self.NK,)),
+                                      # Dynamic junction parameters
+                                      ('u_Ik', np.float64, (self.NIk,)),
+                                      ('A_Ik', np.float64, (self.NIk,)),
+                                      ('B_Ik', np.float64, (self.NIk,)),
+                                      ('Fr_Ik', np.float64, (self.NIk,)),
                                       # Dynamic orifice parameters
                                       ('A_o', np.float64, (self.n_o,)),
                                       # Dynamic weir parameters
@@ -664,8 +672,20 @@ class vSuperLink(nSuperLink):
         else:
             self.superlink_names = self.superlinks.index.values
         self.banded = False
+        self._x_Ik = np.zeros(self.NIk, dtype=np.float64)
+        self._x_Ik[~self.indexers[0]['is_start'].astype(np.bool_)] = self.links.groupby('k')['dx'].cumsum().values + self.params_static[0]['dx_uk'][self.indexers[0]['ki']]
+        self._x_Ik[self.indexers[0]['is_start'].astype(np.bool_)] = self.params_static[0]['dx_uk']
+        # Set instance attributes
         for state_name in self.state.dtype.names:
             setattr(self, state_name, self.state[0][state_name])
+        #for input_name in self.inputs.dtype.names:
+        #    setattr(self, f'_{input_name}', self.inputs[0][input_name])
+        #for sparam_name in self.params_static.dtype.names:
+        #    setattr(self, f'_{sparam_name}', self.params_static[0][sparam_name])
+        #for dparam_name in self.params_dynamic.dtype.names:
+        #    setattr(self, f'_{dparam_name}', self.params_dynamic[0][dparam_name])
+        #for indexer_name in self.indexers.dtype.names:
+        #    setattr(self, f'_{indexer_name}', self.indexers[0][indexer_name])
         ###############
         # Bind trackers
         self.convergence_tracker = ConvergenceTracker(self)
@@ -1335,6 +1355,46 @@ class vSuperLink(nSuperLink):
         # Compute boundary indicator variables
         compute_boundary_indicator_variables(state, params_static, params_dynamic, indexers)
 
+    def _interpolate_junction_geometries(self):
+        # Import instance variables
+        params_dyn = self.params_dynamic
+        indexers = self.indexers
+        # TODO: Remove this
+        _is_start = indexers[0]['is_start'].astype(np.bool_)
+        _is_end = indexers[0]['is_end'].astype(np.bool_)
+        # Interpolate geometries at junctions
+        interpolate_junction_geometries(params_dyn, indexers, _is_start, _is_end)
+
+    def _compute_froude_numbers(self):
+        # Import instance variables
+        params_dyn = self.params_dynamic
+        indexers = self.indexers
+        # Compute Froude number at junctions and links
+        compute_froude_numbers(params_dyn, indexers)
+
+    def _interpolate_depths_at_links(self):
+        # Import instance variables
+        state = self.state
+        params_stat = self.params_static
+        params_dyn = self.params_dynamic
+        indexers = self.indexers
+        # Interpolate depths at links
+        interpolate_depths_at_links(state, params_stat, params_dyn, indexers)
+        interpolate_depths_at_superlink_ends(state, params_stat, params_dyn, indexers)
+
+    def _interpolate_velocities_at_junctions(self):
+        # Import instance variables
+        state = self.state
+        params_stat = self.params_static
+        params_dyn = self.params_dynamic
+        indexers = self.indexers
+        # TODO: Remove
+        _is_start = indexers[0]['is_start'].astype(np.bool_)
+        _is_end = indexers[0]['is_end'].astype(np.bool_)
+        # Interpolate depths at links
+        interpolate_velocities_at_junctions(state, params_stat, params_dyn, indexers,
+                                            _is_start, _is_end)
+
     def _compute_storage_areas(self):
         """
         Compute surface area of superjunctions at current time step.
@@ -1371,7 +1431,7 @@ class vSuperLink(nSuperLink):
         # TODO: Temporary to maintain compatibility
         #return _V_sj
 
-    def _node_velocities(self):
+    def _link_velocities(self):
         """
         Compute velocity of flow at each link and junction.
         """
@@ -1380,11 +1440,8 @@ class vSuperLink(nSuperLink):
         params_static = self.params_static
         params_dynamic = self.params_dynamic
         indexers = self.indexers
-        # TODO: Remove these
-        _link_start = indexers[0]['link_start'].astype(np.bool_)
-        _link_end = indexers[0]['link_end'].astype(np.bool_)
         # Compute link and node velocities
-        node_velocities(state, params_static, params_dynamic, indexers, _link_start, _link_end)
+        link_velocities(state, params_static, params_dynamic, indexers)
 
     def _link_coeffs(self):
         """
@@ -1673,13 +1730,17 @@ class vSuperLink(nSuperLink):
 
     def _setup_step(self):
         self._compute_boundary_indicator_variables()
+        self._interpolate_depths_at_links()
         self._link_hydraulic_geometry()
         self._boundary_hydraulic_geometry()
         if self.orifices is not None:
             self._orifice_hydraulic_geometry()
+        self._interpolate_junction_geometries()
         self._compute_storage_areas()
         self._compute_storage_volumes()
-        self._node_velocities()
+        self._link_velocities()
+        self._interpolate_velocities_at_junctions()
+        self._compute_froude_numbers()
         self._link_coeffs()
         self._node_coeffs()
         self._forward_recurrence()

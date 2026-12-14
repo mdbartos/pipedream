@@ -402,11 +402,11 @@ def friction_slope(Q_ik_t, dx_ik, A_ik, R_ik, n_ik, Sf_method_ik, g=9.81):
 
 @njit(float64[:](float64[:], float64[:]),
       cache=True)
-def numba_a_ik(u_Ik, sigma_ik):
+def numba_a_ik(u_Im1k, sigma_ik):
     """
     Compute link coefficient 'a' for link i, superlink k.
     """
-    return -np.maximum(u_Ik, 0) * sigma_ik
+    return -np.maximum(u_Im1k, 0) * sigma_ik
     #return -softplus(u_Ik, a=10) * sigma_ik
 
 @njit(float64[:](float64[:], float64[:]),
@@ -685,7 +685,6 @@ def numba_solve_internals_ls(_h_Ik, NK, nk, _k_1k, _i_1k, _I_1k, _U, _X, _b):
         _h_Ik[jstart+1:jstart+nlinks] = _h_inner
     return _h_Ik
 
-# NOTE: This writes to u_ik in place
 @njit(float64[:](float64[:], float64[:], float64[:], float64[:]),
       cache=True)
 def numba_u_ik(_Q_ik, _A_ik, _A_ik_min, _u_ik):
@@ -694,8 +693,23 @@ def numba_u_ik(_Q_ik, _A_ik, _A_ik_min, _u_ik):
         _Q_i = _Q_ik[i]
         _A_i = _A_ik[i]
         _A_i_min = _A_ik_min[i]
-        _u_ik[i] = _Q_i / (_A_i + _A_i_min**2 / _A_i)
+        if _A_i > _A_i_min:
+            _u_ik[i] = _Q_i / _A_i
+        else:
+            _u_ik[i] = 0.
     return _u_ik
+
+# NOTE: This writes to u_ik in place
+#@njit(float64[:](float64[:], float64[:], float64[:], float64[:]),
+#      cache=True)
+#def numba_u_ik(_Q_ik, _A_ik, _A_ik_min, _u_ik):
+#    n = _u_ik.size
+#    for i in range(n):
+#        _Q_i = _Q_ik[i]
+#        _A_i = _A_ik[i]
+#        _A_i_min = _A_ik_min[i]
+#        _u_ik[i] = _Q_i / (_A_i + _A_i_min**2 / _A_i)
+#    return _u_ik
 
 #@njit(float64[:](float64[:], float64[:], float64[:]),
 #      cache=True)
@@ -710,53 +724,91 @@ def numba_u_ik(_Q_ik, _A_ik, _A_ik_min, _u_ik):
 #            _u_ik[i] = 0.
 #    return _u_ik
 
+#@njit(float64[:](float64[:], float64[:], float64[:], float64[:], boolean[:], int64[:], float64[:]),
+#      cache=True)
+#def numba_u_Ik(_Q_ik, _u_ik, _Q_uk, _u_uk, _link_start, _ki, _u_Ik):
+#    n = _u_Ik.size
+#    for i in range(n):
+#        k = _ki[i]
+#        if _link_start[i]:
+#            if (_Q_uk[k] + _Q_ik[i]) / 2. > 0:
+#                _u_Ik[i] = _u_uk[k]
+#            else:
+#                _u_Ik[i] = _u_ik[i]
+#        else:
+#            im1 = i - 1
+#            if (_Q_ik[im1] + _Q_ik[i]) / 2. > 0.:
+#                _u_Ik[i] = _u_ik[im1]
+#            else:
+#                _u_Ik[i] = _u_ik[i]
+#    return _u_Ik
+#
+#@njit(float64[:](float64[:], float64[:], float64[:], float64[:], boolean[:], int64[:], float64[:]),
+#      cache=True)
+#def numba_u_Ip1k(_Q_ik, _u_ik, _Q_dk, _u_dk, _link_end, _ki, _u_Ip1k):
+#    n = _u_Ip1k.size
+#    for i in range(n):
+#        k = _ki[i]
+#        if _link_end[i]:
+#            if (_Q_dk[k] + _u_ik[i]) / 2. > 0.:
+#                _u_Ip1k[i] = _u_ik[i]
+#            else:
+#                _u_Ip1k[i] = _u_dk[k]
+#        else:
+#            ip1 = i + 1
+#            if (_Q_ik[i] + _Q_ik[ip1]) / 2. > 0.:
+#                _u_Ip1k[i] = _u_ik[i]
+#            else:
+#                _u_Ip1k[i] = _u_ik[ip1]
+#    return _u_Ip1k
+
 # NOTE: This writes to u_Ik in place
-@njit(float64[:](float64[:], float64[:], float64[:], float64[:], boolean[:], int64[:], float64[:]),
-      cache=True)
-def numba_u_Ik(_dx_ik, _u_ik, _dx_uk, _u_uk, _link_start, _ki, _u_Ik):
-    n = _u_Ik.size
-    for i in range(n):
-        k = _ki[i]
-        if _link_start[i]:
-            num = _dx_ik[i] * _u_uk[k] + _dx_uk[k] * _u_ik[i]
-            den = _dx_ik[i] + _dx_uk[k]
-            if den > SMALLEST_NORMAL:
-                _u_Ik[i] = num / den
-            else:
-                _u_Ik[i] = 0.
-        else:
-            im1 = i - 1
-            num = _dx_ik[i] * _u_ik[im1] + _dx_ik[im1] * _u_ik[i]
-            den = _dx_ik[i] + _dx_ik[im1]
-            if den > SMALLEST_NORMAL:
-                _u_Ik[i] = num / den
-            else:
-                _u_Ik[i] = 0.
-    return _u_Ik
+#@njit(float64[:](float64[:], float64[:], float64[:], float64[:], boolean[:], int64[:], float64[:]),
+#      cache=True)
+#def numba_u_Ik(_dx_ik, _u_ik, _dx_uk, _u_uk, _link_start, _ki, _u_Ik):
+#    n = _u_Ik.size
+#    for i in range(n):
+#        k = _ki[i]
+#        if _link_start[i]:
+#            num = _dx_ik[i] * _u_uk[k] + _dx_uk[k] * _u_ik[i]
+#            den = _dx_ik[i] + _dx_uk[k]
+#            if den > SMALLEST_NORMAL:
+#                _u_Ik[i] = num / den
+#            else:
+#                _u_Ik[i] = 0.
+#        else:
+#            im1 = i - 1
+#            num = _dx_ik[i] * _u_ik[im1] + _dx_ik[im1] * _u_ik[i]
+#            den = _dx_ik[i] + _dx_ik[im1]
+#            if den > SMALLEST_NORMAL:
+#                _u_Ik[i] = num / den
+#            else:
+#                _u_Ik[i] = 0.
+#    return _u_Ik
 
 # NOTE: This writes to u_Ip1k in place
-@njit(float64[:](float64[:], float64[:], float64[:], float64[:], boolean[:], int64[:], float64[:]),
-      cache=True)
-def numba_u_Ip1k(_dx_ik, _u_ik, _dx_dk, _u_dk, _link_end, _ki, _u_Ip1k):
-    n = _u_Ip1k.size
-    for i in range(n):
-        k = _ki[i]
-        if _link_end[i]:
-            num = _dx_ik[i] * _u_dk[k] + _dx_dk[k] * _u_ik[i]
-            den = _dx_ik[i] + _dx_dk[k]
-            if den > SMALLEST_NORMAL:
-                _u_Ip1k[i] = num / den
-            else:
-                _u_Ip1k[i] = 0.
-        else:
-            ip1 = i + 1
-            num = _dx_ik[i] * _u_ik[ip1] + _dx_ik[ip1] * _u_ik[i]
-            den = _dx_ik[i] + _dx_ik[ip1]
-            if den > SMALLEST_NORMAL:
-                _u_Ip1k[i] = num / den
-            else:
-                _u_Ip1k[i] = 0.
-    return _u_Ip1k
+#@njit(float64[:](float64[:], float64[:], float64[:], float64[:], boolean[:], int64[:], float64[:]),
+#      cache=True)
+#def numba_u_Ip1k(_dx_ik, _u_ik, _dx_dk, _u_dk, _link_end, _ki, _u_Ip1k):
+#    n = _u_Ip1k.size
+#    for i in range(n):
+#        k = _ki[i]
+#        if _link_end[i]:
+#            num = _dx_ik[i] * _u_dk[k] + _dx_dk[k] * _u_ik[i]
+#            den = _dx_ik[i] + _dx_dk[k]
+#            if den > SMALLEST_NORMAL:
+#                _u_Ip1k[i] = num / den
+#            else:
+#                _u_Ip1k[i] = 0.
+#        else:
+#            ip1 = i + 1
+#            num = _dx_ik[i] * _u_ik[ip1] + _dx_ik[ip1] * _u_ik[i]
+#            den = _dx_ik[i] + _dx_ik[ip1]
+#            if den > SMALLEST_NORMAL:
+#                _u_Ip1k[i] = num / den
+#            else:
+#                _u_Ip1k[i] = 0.
+#    return _u_Ip1k
 
 #@njit(float64[:](float64[:], float64[:], float64[:], float64[:], boolean[:], int64[:], float64[:]),
 #      cache=True)
@@ -1737,6 +1789,7 @@ def link_hydraulic_geometry(states, params_stat, params_dyn, indexers, _is_irreg
         indexers = indexers[0]
         # Input variables
         _h_Ik = states.h_Ik
+        _Q_ik = states.Q_ik
         _g1_ik = params_stat.g1_ik
         _g2_ik = params_stat.g2_ik
         _g3_ik = params_stat.g3_ik
@@ -1745,6 +1798,7 @@ def link_hydraulic_geometry(states, params_stat, params_dyn, indexers, _is_irreg
         _g6_ik = params_stat.g6_ik
         _g7_ik = params_stat.g7_ik
         _geom_codes = params_stat.geom_codes
+        _z_inv_Ik = params_stat.z_inv_Ik
         _ik = indexers.ik
         _Ik = indexers.Ik
         _Ip1k = indexers.Ip1k
@@ -1772,6 +1826,19 @@ def link_hydraulic_geometry(states, params_stat, params_dyn, indexers, _is_irreg
         _transect_codes = params_stat.transect_codes
         _transect_inds = params_stat.transect_inds
         _transect_lens = params_stat.transect_lens
+        # TODO: Remove
+#        n = len(_ik)
+#        for i in range(n):
+#            _Im1 = _Ik[i]
+#            _Ip1 = _Ip1k[i]
+#            _Q_i = _Q_ik[i]
+#            if _Q_i > 0:
+#                _h_ik[i] = _h_Ik[_Im1]
+#            elif _Q_i < 0:
+#                _h_ik[i] = _h_Ik[_Ip1]
+#            else:
+#                _h_ik[i] = (max(_h_Ik[_Im1] + _z_inv_Ik[_Im1], _h_Ik[_Ip1] + _z_inv_Ik[_Ip1]) 
+#                          + min(-_z_inv_Ik[_Im1], -_z_inv_Ik[_Ip1]))
         # Compute hydraulic geometry for regular geometries
         numba_hydraulic_geometry(_A_uik, _Pe_uik, _R_uik, _B_uik, _h_Ik,
                                  _g1_ik, _g2_ik, _g3_ik, _g4_ik, _g5_ik, _g6_ik, _g7_ik,
@@ -1779,6 +1846,9 @@ def link_hydraulic_geometry(states, params_stat, params_dyn, indexers, _is_irreg
         numba_hydraulic_geometry(_A_dik, _Pe_dik, _R_dik, _B_dik, _h_Ik,
                                  _g1_ik, _g2_ik, _g3_ik, _g4_ik, _g5_ik, _g6_ik, _g7_ik,
                                  _geom_codes, _Ip1k, _ik)
+        numba_hydraulic_geometry(_A_ik, _Pe_ik, _R_ik, _B_ik, _h_ik,
+                                 _g1_ik, _g2_ik, _g3_ik, _g4_ik, _g5_ik, _g6_ik, _g7_ik,
+                                 _geom_codes, _ik, _ik)
         # Compute hydraulic geometry for irregular geometries
         if _has_irregular:
             numba_transect_geometry(_A_uik, _Pe_uik, _R_uik, _B_uik, _h_Ik, _is_irregular,
@@ -1789,11 +1859,37 @@ def link_hydraulic_geometry(states, params_stat, params_dyn, indexers, _is_irreg
                                     _transect_zs, _transect_As, _transect_Bs, _transect_Pes,
                                     _transect_Rs, _transect_codes, _transect_inds,
                                     _transect_lens, _Ip1k, _ik)
-        _h_ik[:] = (_h_Ik[_Ik] + _h_Ik[_Ip1k]) / 2
-        _A_ik[:] = (_A_uik + _A_dik) / 2
-        _Pe_ik[:] = (_Pe_uik + _Pe_dik) / 2
-        _R_ik[:] = (_R_uik + _R_dik) / 2
-        _B_ik[:] = (_B_uik + _B_dik) / 2
+            # TODO: Add link hydraulic geometry for transects
+        #_h_ik[:] = (_h_Ik[_Ik] + _h_Ik[_Ip1k]) / 2
+        #_A_ik[:] = (_A_uik + _A_dik) / 2
+        #_Pe_ik[:] = (_Pe_uik + _Pe_dik) / 2
+        #_R_ik[:] = (_R_uik + _R_dik) / 2
+        #_B_ik[:] = (_B_uik + _B_dik) / 2
+#        for i in range(n):
+#            _Im1 = _Ik[i]
+#            _Ip1 = _Ip1k[i]
+#            _Q_i = _Q_ik[i]
+#            if _Q_i > 0:
+#                _h_ik[i] = _h_Ik[_Im1]
+#                _A_ik[i] = _A_uik[i]
+#                _Pe_ik[i] = _Pe_uik[i]
+#                _R_ik[i] = _R_uik[i]
+#                _B_ik[i] = _B_uik[i]
+#            elif _Q_i < 0:
+#                _h_ik[i] = _h_Ik[_Ip1]
+#                _A_ik[i] = _A_dik[i]
+#                _Pe_ik[i] = _Pe_dik[i]
+#                _R_ik[i] = _R_dik[i]
+#                _B_ik[i] = _B_dik[i]
+#            else:
+#                # TODO: Need to recompute geometries instead of averaging
+#                _h_ik[i] = (max(_h_Ik[_Im1] + _z_inv_Ik[_Im1], _h_Ik[_Ip1] + _z_inv_Ik[_Ip1]) 
+#                          + min(-_z_inv_Ik[_Im1], -_z_inv_Ik[_Ip1]))
+#                _A_ik[i] = (_A_uik[i] + _A_dik[i]) / 2
+#                _Pe_ik[i] = (_Pe_uik[i] + _Pe_dik[i]) / 2
+#                _R_ik[i] = (_R_uik[i] + _R_dik[i]) / 2
+#                _B_ik[i] = (_R_uik[i] + _B_dik[i]) / 2
+
 
 @njit(cache=True)
 def boundary_hydraulic_geometry(states, params_stat, params_dyn, indexers, _is_irregular, _uk_has_irregular, _dk_has_irregular):
@@ -1804,6 +1900,8 @@ def boundary_hydraulic_geometry(states, params_stat, params_dyn, indexers, _is_i
         # Input variables
         _H_j = states.H_j
         _h_Ik = states.h_Ik
+        _Q_uk = states.Q_uk
+        _Q_dk = states.Q_dk
         _g1_ik = params_stat.g1_ik
         _g2_ik = params_stat.g2_ik
         _g3_ik = params_stat.g3_ik
@@ -1813,6 +1911,7 @@ def boundary_hydraulic_geometry(states, params_stat, params_dyn, indexers, _is_i
         _g7_ik = params_stat.g7_ik
         _z_inv_uk = params_stat.z_inv_uk
         _z_inv_dk = params_stat.z_inv_dk
+        _z_inv_Ik = params_stat.z_inv_Ik
         _geom_codes = params_stat.geom_codes
         _theta_uk = params_dyn.theta_uk
         _theta_dk = params_dyn.theta_dk
@@ -1862,10 +1961,24 @@ def boundary_hydraulic_geometry(states, params_stat, params_dyn, indexers, _is_i
         # Compute hydraulic geometry for regular geometries
         _h_uuk = _theta_uk * (_H_j[_J_uk] - _z_inv_uk)
         _h_duk = _h_Ik[_I_1k]
+#        n = len(_h_uik)
+#        for k in range(n):
+#            _I_1 = _I_1k[k]
+#            _Q_u = _Q_uk[k]
+#            if _Q_u > 0:
+#                _h_uik[k] = _h_uuk[k]
+#            elif _Q_u < 0:
+#                _h_uik[k] = _h_duk[k]
+#            else:
+#                _h_uik[k] = (max(_h_uuk[k] + _z_inv_uk[k], _h_duk[k] + _z_inv_Ik[_I_1]) 
+#                          + min(-_z_inv_uk[k], -_z_inv_Ik[_I_1]))
         numba_boundary_geometry(_A_uuk, _Pe_uuk, _R_uuk, _B_uuk, _h_uuk,
                                 _g1_ik, _g2_ik, _g3_ik, _g4_ik, _g5_ik, _g6_ik, _g7_ik,
                                 _geom_codes, _i_1k)
         numba_boundary_geometry(_A_duk, _Pe_duk, _R_duk, _B_duk, _h_duk,
+                                _g1_ik, _g2_ik, _g3_ik, _g4_ik, _g5_ik, _g6_ik, _g7_ik,
+                                _geom_codes, _i_1k)
+        numba_boundary_geometry(_A_uk, _Pe_uk, _R_uk, _B_uk, _h_uik,
                                 _g1_ik, _g2_ik, _g3_ik, _g4_ik, _g5_ik, _g6_ik, _g7_ik,
                                 _geom_codes, _i_1k)
         # Compute hydraulic geometry for irregular geometries
@@ -1878,18 +1991,32 @@ def boundary_hydraulic_geometry(states, params_stat, params_dyn, indexers, _is_i
                                     _is_irregular, _transect_zs, _transect_As, _transect_Bs,
                                     _transect_Pes, _transect_Rs, _transect_codes, _transect_inds,
                                     _transect_lens, _i_1k)
-        _h_uik[:] = (_h_uuk + _h_duk) / 2
-        _A_uk[:] = (_A_uuk + _A_duk) / 2
-        _Pe_uk[:] = (_Pe_uuk + _Pe_duk) / 2
-        _R_uk[:] = (_R_uuk + _R_duk) / 2
-        _B_uk[:] = (_B_uuk + _B_duk) / 2
+            # TODO: Missing transect h_uik
+        #_h_uik[:] = (_h_uuk + _h_duk) / 2
+        #_A_uk[:] = (_A_uuk + _A_duk) / 2
+        #_Pe_uk[:] = (_Pe_uuk + _Pe_duk) / 2
+        #_R_uk[:] = (_R_uuk + _R_duk) / 2
+        #_B_uk[:] = (_B_uuk + _B_duk) / 2
         # Compute hydraulic geometry for regular geometries
         _h_udk = _h_Ik[_I_Np1k]
         _h_ddk = _theta_dk * (_H_j[_J_dk] - _z_inv_dk)
+#        for k in range(n):
+#            _I_Np1 = _I_Np1k[k]
+#            _Q_d = _Q_dk[k]
+#            if _Q_d > 0:
+#                _h_dik[k] = _h_udk[k]
+#            elif _Q_d < 0:
+#                _h_dik[k] = _h_ddk[k]
+#            else:
+#                _h_dik[k] = (max(_h_ddk[k] + _z_inv_dk[k], _h_udk[k] + _z_inv_Ik[_I_Np1]) 
+#                          + min(-_z_inv_dk[k], -_z_inv_Ik[_I_Np1]))
         numba_boundary_geometry(_A_udk, _Pe_udk, _R_udk, _B_udk, _h_udk,
                                 _g1_ik, _g2_ik, _g3_ik, _g4_ik, _g5_ik, _g6_ik, _g7_ik,
                                 _geom_codes, _i_nk)
         numba_boundary_geometry(_A_ddk, _Pe_ddk, _R_ddk, _B_ddk, _h_ddk,
+                                _g1_ik, _g2_ik, _g3_ik, _g4_ik, _g5_ik, _g6_ik, _g7_ik,
+                                _geom_codes, _i_nk)
+        numba_boundary_geometry(_A_dk, _Pe_dk, _R_dk, _B_dk, _h_dik,
                                 _g1_ik, _g2_ik, _g3_ik, _g4_ik, _g5_ik, _g6_ik, _g7_ik,
                                 _geom_codes, _i_nk)
         # Compute hydraulic geometry for irregular geometries
@@ -1902,12 +2029,14 @@ def boundary_hydraulic_geometry(states, params_stat, params_dyn, indexers, _is_i
                                     _is_irregular, _transect_zs, _transect_As, _transect_Bs,
                                     _transect_Pes, _transect_Rs, _transect_codes, _transect_inds,
                                     _transect_lens, _i_nk)
+            # TODO: Missing transect h_dik
         # Export to instance variables
-        _h_dik[:] = (_h_udk + _h_ddk) / 2
-        _A_dk[:] = (_A_udk + _A_ddk) / 2
-        _Pe_dk[:] = (_Pe_udk + _Pe_ddk) / 2
-        _R_dk[:] = (_R_udk + _R_ddk) / 2
-        _B_dk[:] = (_B_udk + _B_ddk) / 2
+        #_h_dik[:] = (_h_udk + _h_ddk) / 2
+        #_A_dk[:] = (_A_udk + _A_ddk) / 2
+        #_Pe_dk[:] = (_Pe_udk + _Pe_ddk) / 2
+        #_R_dk[:] = (_R_udk + _R_ddk) / 2
+        #_B_dk[:] = (_B_udk + _B_ddk) / 2
+        # TODO: Need to implement boundary geometries the same way
 
 @njit(cache=True)
 def orifice_hydraulic_geometry(states, params_stat, params_dyn, indexers, u, n_o):
@@ -2006,7 +2135,7 @@ def compute_storage_volumes(states, params_stat, params_dyn, indexers, _function
                                               _storage_inds, _storage_lens)
 
 @njit(cache=True)
-def node_velocities(states, params_stat, params_dyn, indexers, _link_start, _link_end):
+def link_velocities(states, params_stat, params_dyn, indexers):
     states = states[0]
     params_stat = params_stat[0]
     params_dyn = params_dyn[0]
@@ -2015,20 +2144,20 @@ def node_velocities(states, params_stat, params_dyn, indexers, _link_start, _lin
     _Q_ik = states.Q_ik
     _Q_uk = states.Q_uk
     _Q_dk = states.Q_dk
-    _dx_ik = params_stat.dx_ik
-    _dx_uk = params_stat.dx_uk
-    _dx_dk = params_stat.dx_dk
+    #_dx_ik = params_stat.dx_ik
+    #_dx_uk = params_stat.dx_uk
+    #_dx_dk = params_stat.dx_dk
     _A_ik_min = params_stat.A_ik_min
     _A_uk_min = params_stat.A_uk_min
     _A_dk_min = params_stat.A_dk_min
     _A_ik = params_dyn.A_ik
     _A_uk = params_dyn.A_uk
     _A_dk = params_dyn.A_dk
-    _ki = indexers.ki
+    #_ki = indexers.ki
     # Output variables
     _u_ik = params_dyn.u_ik
-    _u_Ik = params_dyn.u_Ik
-    _u_Ip1k = params_dyn.u_Ip1k
+    #_u_Ik = params_dyn.u_Ik
+    #_u_Ip1k = params_dyn.u_Ip1k
     _u_uk = params_dyn.u_uk
     _u_dk = params_dyn.u_dk
     # NOTE: Numba currently can't support bool-types in structs
@@ -2039,10 +2168,10 @@ def node_velocities(states, params_stat, params_dyn, indexers, _link_start, _lin
     numba_u_ik(_Q_uk, _A_uk, _A_uk_min, _u_uk)
     numba_u_ik(_Q_dk, _A_dk, _A_dk_min, _u_dk)
     # Compute velocities for start nodes (1 -> Nk)
-    numba_u_Ik(_dx_ik, _u_ik, _dx_uk, _u_uk, _link_start, _ki, _u_Ik)
+    #numba_u_Ik(_Q_ik, _u_ik, _Q_uk, _u_uk, _link_start, _ki, _u_Ik)
     # Compute velocities for end nodes (2 -> Nk+1)
-    numba_u_Ip1k(_dx_ik, _u_ik, _dx_dk, _u_dk, _link_end, _ki, _u_Ip1k)
-    return _u_Ik, _u_Ip1k
+    #numba_u_Ip1k(_Q_ik, _u_ik, _Q_dk, _u_dk, _link_end, _ki, _u_Ip1k)
+    #return _u_Ik, _u_Ip1k
 
 @njit(cache=True)
 def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, _link_start, _link_end, _ctrl, _dt, NK):
@@ -2083,7 +2212,6 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     _h_dik = params_dyn.h_dik
     _u_ik = params_dyn.u_ik
     _u_Ik = params_dyn.u_Ik
-    _u_Ip1k = params_dyn.u_Ip1k
     _u_uk = params_dyn.u_uk
     _u_dk = params_dyn.u_dk
     _A_ik = params_dyn.A_ik
@@ -2097,6 +2225,8 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     _theta_uk = params_dyn.theta_uk
     _theta_dk = params_dyn.theta_dk
     _ki = indexers.ki
+    _Ik = indexers.Ik
+    _Ip1k = indexers.Ip1k
     # Output variables
     _a_ik = coeffs.a_ik
     _b_ik = coeffs.b_ik
@@ -2117,8 +2247,8 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
 
     g = 9.81
     # Compute momentum coefficients for links
-    _a_ik[:] = numba_a_ik(_u_Ik, _sigma_ik)
-    _c_ik[:] = numba_c_ik(_u_Ip1k, _sigma_ik)
+    _a_ik[:] = numba_a_ik(_u_Ik[_Ik], _sigma_ik)
+    _c_ik[:] = numba_c_ik(_u_Ik[_Ip1k], _sigma_ik)
     _b_ik[:] = numba_b_ik(_dx_ik, _dt, _n_ik, _Q_ik_next, _h_ik, _A_ik, _R_ik, _A_c_ik,
                         _C_ik, _a_ik, _c_ik, _ctrl, _sigma_ik, _Sf_method_ik, g)
     _P_ik[:] = numba_P_ik(_Q_ik_prev, _dx_ik, _dt, _A_ik, _S_o_ik,
@@ -2975,3 +3105,197 @@ def compute_step_ratio(dx, states, coeffs, indexers, matrices, _is_start, _is_en
     beta_j = (num_j / denom_j).max()
     step_ratio = max(beta_I, beta_j)
     return step_ratio
+ 
+@njit
+def numba_interpolate_junction_geometries(_B_Ik, _A_Ik, _B_uik, _B_dik, _A_uik, _A_dik, 
+                                          _B_duk, _A_duk, _B_udk, _A_udk, 
+                                          _kI, _forward_I_i, _backward_I_i, _is_start, _is_end):
+    # NOTE: For now, use simple averaging of upstream and downstream ends
+    # May want to weight by length
+    N = _B_Ik.size
+    for I in range(N):
+        k = _kI[I]
+        if _is_start[I]:
+            i = _forward_I_i[I]
+            _B_Ik[I] = (_B_uik[i] + _B_duk[k]) / 2.
+            _A_Ik[I] = (_A_uik[i] + _A_duk[k]) / 2.
+        elif _is_end[I]:
+            im1 = _backward_I_i[I]
+            _B_Ik[I] = (_B_dik[im1] + _B_udk[k]) / 2.
+            _A_Ik[I] = (_A_dik[im1] + _A_udk[k]) / 2.
+        else:
+            i = _forward_I_i[I]
+            im1 = i - 1
+            _B_Ik[I] = (_B_dik[im1] + _B_uik[i]) / 2.
+            _A_Ik[I] = (_A_dik[im1] + _A_uik[i]) / 2.
+    return 1
+
+@njit
+def interpolate_junction_geometries(params_dyn, indexers, _is_start, _is_end):
+    # Import instance variables
+    params_dyn = params_dyn[0]
+    indexers = indexers[0]
+    _B_uik = params_dyn.B_uik
+    _B_dik = params_dyn.B_dik
+    _B_duk = params_dyn.B_duk
+    _B_udk = params_dyn.B_udk
+    _A_uik = params_dyn.A_uik
+    _A_dik = params_dyn.A_dik
+    _A_duk = params_dyn.A_duk
+    _A_udk = params_dyn.A_udk
+    _kI = indexers.kI
+    _forward_I_i = indexers.forward_I_i
+    _backward_I_i = indexers.backward_I_i
+    # Output variables
+    _B_Ik = params_dyn.B_Ik
+    _A_Ik = params_dyn.A_Ik
+    # Interpolate geometries
+    numba_interpolate_junction_geometries(_B_Ik, _A_Ik, _B_uik, _B_dik, _A_uik, _A_dik, 
+                                          _B_duk, _A_duk, _B_udk, _A_udk, 
+                                          _kI, _forward_I_i, _backward_I_i, _is_start, _is_end) 
+
+@njit
+def compute_froude_numbers(params_dyn, indexers):
+    params_dyn = params_dyn[0]
+    indexers = indexers[0]
+    _u_ik = params_dyn.u_ik
+    _u_uk = params_dyn.u_uk
+    _u_dk = params_dyn.u_dk
+    _u_Ik = params_dyn.u_Ik
+    _B_ik = params_dyn.B_ik
+    _B_uk = params_dyn.B_uk
+    _B_dk = params_dyn.B_dk
+    _B_Ik = params_dyn.B_Ik
+    _A_ik = params_dyn.A_ik
+    _A_uk = params_dyn.A_uk
+    _A_dk = params_dyn.A_dk
+    _A_Ik = params_dyn.A_Ik
+    # Output variables
+    _Fr_ik = params_dyn.Fr_ik
+    _Fr_Ik = params_dyn.Fr_Ik
+    _Fr_uk = params_dyn.Fr_uk
+    _Fr_dk = params_dyn.Fr_dk
+    # Compute Froude numbers for links
+    _Fr_ik[:] = _u_ik * np.sqrt(_B_ik) / np.sqrt(9.81 * _A_ik)
+    # Compute Froude numbers for junctions
+    _Fr_Ik[:] = _u_Ik * np.sqrt(_B_Ik) / np.sqrt(9.81 * _A_Ik)
+    # Compute Froude numbers for superlink ends
+    _Fr_uk[:] = _u_uk * np.sqrt(_B_uk) / np.sqrt(9.81 * _A_uk)
+    _Fr_dk[:] = _u_dk * np.sqrt(_B_dk) / np.sqrt(9.81 * _A_dk)
+
+@njit
+def froude_weight(Fr):
+    if Fr >= 1:
+        return 1.
+    elif Fr <= -1:
+        return 0.
+    else:
+        return 0.5 * (1 + Fr)
+
+@njit
+def interpolate_depths_at_links(states, params_stat, params_dyn, indexers):
+    states = states[0]
+    params_stat = params_stat[0]
+    params_dyn = params_dyn[0]
+    indexers = indexers[0]
+    _h_Ik = states.h_Ik
+    _z_inv_Ik = params_stat.z_inv_Ik
+    _h_ik = params_dyn.h_ik
+    _Fr_ik = params_dyn.Fr_ik
+    _Ik = indexers.Ik
+    _Ip1k = indexers.Ip1k
+    # TODO: Need to also interpolate depths at uk, dk
+    n = len(_h_ik)
+    for i in range(n):
+        I = _Ik[i]
+        Ip1 = _Ip1k[i]
+        h_I = _h_Ik[I]
+        h_Ip1 = _h_Ik[Ip1]
+        z_I = _z_inv_Ik[I]
+        z_Ip1 = _z_inv_Ik[Ip1]
+        Fr_i = _Fr_ik[i]
+        a = froude_weight(Fr_i)
+        # TODO: Not sure if this hydrostatic reconstruction is correct
+        eta_i = a * (h_I + z_I) + (1 - a) * (h_Ip1 + z_Ip1)
+        z_i = a * z_I + (1 - a) * z_Ip1
+        _h_ik[i] = max(eta_i - z_i, 1e-5)
+
+@njit
+def interpolate_depths_at_superlink_ends(states, params_stat, params_dyn, indexers):
+    states = states[0]
+    params_stat = params_stat[0]
+    params_dyn = params_dyn[0]
+    indexers = indexers[0]
+    _H_j = states.H_j
+    _h_Ik = states.h_Ik
+    _z_inv_Ik = params_stat.z_inv_Ik
+    _z_inv_uk = params_stat.z_inv_uk
+    _z_inv_dk = params_stat.z_inv_dk
+    _h_uik = params_dyn.h_uik
+    _h_dik = params_dyn.h_dik
+    _Fr_uk = params_dyn.Fr_uk
+    _Fr_dk = params_dyn.Fr_dk
+    _J_uk = indexers.J_uk
+    _J_dk = indexers.J_dk
+    _I_1k = indexers.I_1k
+    _I_Np1k = indexers.I_Np1k
+    # TODO: Need to also interpolate depths at uk, dk
+    _H_uk = _H_j[_J_uk]
+    _H_dk = _H_j[_J_dk]
+    n = len(_h_uik)
+    for k in range(n):
+        I_1 = _I_1k[k]
+        H_u = _H_uk[k]
+        z_uu = _z_inv_uk[k]
+        h_du = _h_Ik[I_1]
+        z_du = _z_inv_Ik[I_1]
+        Fr_u = _Fr_uk[k]
+        a = froude_weight(Fr_u)
+        # TODO: Not sure if this hydrostatic reconstruction is correct
+        eta_u = a * (H_u) + (1 - a) * (h_du + z_du)
+        z_u = a * z_uu + (1 - a) * z_du
+        _h_uik[k] = max(eta_u - z_u, 1e-5)
+    for k in range(n):
+        I_Np1 = _I_Np1k[k]
+        H_d = _H_dk[k]
+        z_dd = _z_inv_dk[k]
+        h_ud = _h_Ik[I_Np1]
+        z_ud = _z_inv_Ik[I_Np1]
+        Fr_d = _Fr_dk[k]
+        a = froude_weight(Fr_d)
+        # TODO: Not sure if this hydrostatic reconstruction is correct
+        eta_d = a * (h_ud + z_ud) + (1 - a) * (H_d)
+        z_d = a * z_ud + (1 - a) * z_dd
+        _h_dik[k] = max(eta_d - z_d, 1e-5)
+
+@njit
+def interpolate_velocities_at_junctions(states, params_stat, params_dyn, indexers,
+                                        _is_start, _is_end):
+    states = states[0]
+    params_stat = params_stat[0]
+    params_dyn = params_dyn[0]
+    indexers = indexers[0]
+    u_ik = params_dyn.u_ik
+    u_uk = params_dyn.u_uk
+    u_dk = params_dyn.u_dk
+    u_Ik = params_dyn.u_Ik
+    _Fr_Ik = params_dyn.Fr_Ik
+    _kI = indexers.kI
+    _forward_I_i = indexers.forward_I_i
+    _backward_I_i = indexers.backward_I_i
+    N = len(u_Ik)
+    for I in range(N):
+        k = _kI[I]
+        Fr_I = _Fr_Ik[I]
+        a = froude_weight(Fr_I)
+        if _is_start[I]:
+            i = _forward_I_i[I]
+            u_Ik[I] = a * u_uk[k] + (1 - a) * u_ik[i]
+        elif _is_end[I]:
+            im1 = _backward_I_i[I]
+            u_Ik[I] = a * u_ik[im1] + (1 - a) * u_dk[k]
+        else:
+            i = _forward_I_i[I]
+            im1 = i - 1
+            u_Ik[I] = a * u_ik[im1] + (1 - a) * u_ik[i]
+    return 1
