@@ -39,12 +39,9 @@ def compute_errors(errors, states, states_prev, inputs, params_stat, params_dyn,
     _c_uk = coeffs.c_uk
     _a_dk = coeffs.a_dk
     _b_dk = coeffs.b_dk
-    _A_uik = params_dyn.A_uik
-    _A_dik = params_dyn.A_dik
-    _A_uuk = params_dyn.A_uuk
-    _A_udk = params_dyn.A_udk
-    _A_duk = params_dyn.A_duk
-    _A_ddk = params_dyn.A_ddk
+    _A_ik = params_dyn.A_ik
+    _A_uk = params_dyn.A_uk
+    _A_dk = params_dyn.A_dk
     _dx_uk = params_stat.dx_uk
     _dx_dk = params_stat.dx_dk
     _P_uk = coeffs.P_uk
@@ -102,12 +99,12 @@ def compute_errors(errors, states, states_prev, inputs, params_stat, params_dyn,
                                              _bc, _dt)
     cont_err_Ik[:] = numba_continuity_error_Ik(_h_Ik, _Q_ik, _Q_uk, _Q_dk, _E_Ik, _D_Ik, 
                                                _is_start, _is_end, _forward_I_i, _backward_I_i, _kI)
-    mom_err_ik[:] = numba_momentum_error_ik(_Q_ik, _h_Im1k, _h_Ip1k, _Q_uk, _Q_dk, _A_uik, _A_dik,
+    mom_err_ik[:] = numba_momentum_error_ik(_Q_ik, _h_Im1k, _h_Ip1k, _Q_uk, _Q_dk, _A_ik,
                                             _a_ik, _b_ik, _c_ik, _P_ik, _ki, _link_start, _link_end)
     mom_err_uk[:] = numba_momentum_error_uk(_Q_uk, _Q_ik, _H_j_next, _h_Ik, _b_uk, _c_uk, _P_uk, 
-                                            _A_uuk, _A_duk, _theta_uk, _i_1k, _I_1k, _J_uk)
+                                            _A_uk, _theta_uk, _i_1k, _I_1k, _J_uk)
     mom_err_dk[:] = numba_momentum_error_dk(_Q_dk, _Q_ik, _H_j_next, _h_Ik, _b_dk, _a_dk, _P_dk, 
-                                            _A_udk, _A_ddk, _theta_dk, _i_nk, _I_Np1k, _J_dk)
+                                            _A_dk, _theta_dk, _i_nk, _I_Np1k, _J_dk)
     mom_err_o[:] = numba_momentum_error_o(_Q_o, _H_j_next, _alpha_o, _beta_o, _chi_o, _J_uo, _J_do)
     mom_err_w[:] = numba_momentum_error_w(_Q_w, _H_j_next, _alpha_w, _beta_w, _chi_w, _J_uw, _J_dw)
     mom_err_p[:] = numba_momentum_error_p(_Q_p, _H_j_next, _alpha_p, _beta_p, _chi_p, _J_up, _J_dp)
@@ -146,12 +143,12 @@ def numba_continuity_error_j(_H_j_next, _H_j_prev, _A_sj,
     return error
 
 @njit(float64[:](float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], 
-                 float64[:], float64[:], float64[:], int64[:], int64[:], int64[:]),
+                 float64[:], float64[:], int64[:], int64[:], int64[:]),
       cache=True)
 def numba_momentum_error_uk(_Q_uk, _Q_ik, _H_j, _h_Ik, _b_uk, _c_uk, _P_uk, 
-                            _A_uuk, _A_duk, _theta_uk, _i_1k, _I_1k, _J_uk):
+                            _A_uk, _theta_uk, _i_1k, _I_1k, _J_uk):
     """
-    err = [b_uk Q_uk + c_uk Q_1k] - [P_uk + g A_uuk theta_uk H_juk - A_duk h_uk] 
+    err = [b_uk Q_uk + c_uk Q_1k] - [P_uk + g A_uk theta_uk H_juk - A_uk h_uk] 
     """
     g = 9.81
     error = np.zeros(_Q_uk.size, dtype=np.float64)
@@ -162,21 +159,20 @@ def numba_momentum_error_uk(_Q_uk, _Q_ik, _H_j, _h_Ik, _b_uk, _c_uk, _P_uk,
     b_uk = _b_uk
     c_uk = _c_uk
     P_uk = _P_uk
-    A_uuk = _A_uuk
-    A_duk = _A_duk
+    A_uk = _A_uk
     theta_uk = _theta_uk
     LHS = b_uk * Q_uk_next + c_uk * Q_1k_next
-    RHS = P_uk + g * (A_uuk * theta_uk * H_juk_next - A_duk * h_uk_next)
+    RHS = P_uk + g * A_uk * (theta_uk * H_juk_next - h_uk_next)
     error = LHS - RHS
     return error
 
 @njit(float64[:](float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], 
-                 float64[:], float64[:], float64[:], int64[:], int64[:], int64[:]),
+                 float64[:], float64[:], int64[:], int64[:], int64[:]),
       cache=True)
 def numba_momentum_error_dk(_Q_dk, _Q_ik, _H_j, _h_Ik, _b_dk, _a_dk, _P_dk, 
-                            _A_udk, _A_ddk, _theta_dk, _i_nk, _I_Np1k, _J_dk):
+                            _A_dk, _theta_dk, _i_nk, _I_Np1k, _J_dk):
     """
-    err = [b_dk Q_dk + a_dk Q_nk] - [P_dk + g A_udk h_dk - A_ddk theta_dk H_jdk] 
+    err = [b_dk Q_dk + a_dk Q_nk] - [P_dk + g A_dk h_dk - A_dk theta_dk H_jdk] 
     """
     g = 9.81
     error = np.zeros(_Q_dk.size, dtype=np.float64)
@@ -186,13 +182,12 @@ def numba_momentum_error_dk(_Q_dk, _Q_ik, _H_j, _h_Ik, _b_dk, _a_dk, _P_dk,
     H_jdk_next = _H_j[_J_dk]
     b_dk = _b_dk
     a_dk = _a_dk
-    A_udk = _A_udk
-    A_ddk = _A_ddk
+    A_dk = _A_dk
     P_dk = _P_dk
     theta_dk = _theta_dk
     # Friction and local losses
     LHS = b_dk * Q_dk_next + a_dk * Q_nk_next
-    RHS = P_dk + g * (A_udk * h_dk_next - A_ddk * theta_dk * H_jdk_next)
+    RHS = P_dk + g * A_dk * (h_dk_next - theta_dk * H_jdk_next)
     error = LHS - RHS
     return error
 
@@ -227,13 +222,13 @@ def numba_continuity_error_Ik(_h_Ik_next, _Q_ik, _Q_uk, _Q_dk, _E_Ik, _D_Ik,
         error[I] += _Q_out
     return error
 
-@njit(float64[:](float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], float64[:],
+@njit(float64[:](float64[:], float64[:], float64[:], float64[:], float64[:], float64[:],
                  float64[:], float64[:], float64[:], float64[:], int64[:], boolean[:], boolean[:]),
       cache=True)
-def numba_momentum_error_ik(_Q_ik, _h_Im1k_next, _h_Ip1k_next, _Q_uk, _Q_dk, _A_uik, _A_dik, 
+def numba_momentum_error_ik(_Q_ik, _h_Im1k_next, _h_Ip1k_next, _Q_uk, _Q_dk, _A_ik, 
                             _a_ik, _b_ik, _c_ik, _P_ik, _ki, _link_start, _link_end):
     """
-    err = [a_ik Q_im1k + b_ik Q_ik + c_ik Q_ip1k] - [P_ik + g A_uik h_Ik - g A_dik h_Ip1k]
+    err = [a_ik Q_im1k + b_ik Q_ik + c_ik Q_ip1k] - [P_ik + g A_ik h_Ik - g A_ik h_Ip1k]
     """
     g = 9.81
     n = _Q_ik.size
@@ -247,7 +242,7 @@ def numba_momentum_error_ik(_Q_ik, _h_Im1k_next, _h_Ip1k_next, _Q_uk, _Q_dk, _A_
         k = _ki[i]
         error[i] += _b_ik[i] * _Q_ik[i]
         error[i] -= _P_ik[i]
-        error[i] -= g * (_A_uik[i] * _h_Im1k_next[i] - _A_dik[i] * _h_Ip1k_next[i])
+        error[i] -= g * _A_ik[i] * (_h_Im1k_next[i] - _h_Ip1k_next[i])
         if single_link:
             error[i] += _a_ik[i] * _Q_uk[k]
             error[i] += _c_ik[i] * _Q_dk[k]
@@ -294,15 +289,15 @@ def numba_momentum_error_p(_Q_p, _H_j, _alpha_p, _beta_p, _chi_p, _J_up, _J_dp):
                  boolean[:], float64),
       cache=True)
 def numba_grad_j(err_j, err_uk, err_dk, err_o, err_w, err_p, 
-                 _A_sj, _B_uk, _B_dk, _dx_uk, _dx_dk, _A_uuk, _A_ddk, _theta_uk, _theta_dk,
+                 _A_sj, _B_uk, _B_dk, _dx_uk, _dx_dk, _A_uk, _A_dk, _theta_uk, _theta_dk,
                  _alpha_o, _beta_o, _alpha_w, _beta_w, _alpha_p, _beta_p,
                  _J_uk, _J_dk, _J_uo, _J_do, _J_uw, _J_dw, _J_up, _J_dp,
                  _bc, _dt):
     g = 9.81
     _grad_j = np.zeros(err_j.size, dtype=np.float64)
     _grad_j[:] = err_j * _A_sj / _dt
-    numba_add_at(_grad_j, _J_uk, err_j[_J_uk] * ((_theta_uk * _B_uk * _dx_uk / 2) / _dt) + (err_uk * (-g * _A_uuk * _theta_uk)))
-    numba_add_at(_grad_j, _J_dk, err_j[_J_dk] * ((_theta_dk * _B_dk * _dx_dk / 2) / _dt) + (err_dk * (g * _A_ddk * _theta_dk)))
+    numba_add_at(_grad_j, _J_uk, err_j[_J_uk] * ((_theta_uk * _B_uk * _dx_uk / 2) / _dt) + (err_uk * (-g * _A_uk * _theta_uk)))
+    numba_add_at(_grad_j, _J_dk, err_j[_J_dk] * ((_theta_dk * _B_dk * _dx_dk / 2) / _dt) + (err_dk * (g * _A_dk * _theta_dk)))
     numba_add_at(_grad_j, _J_uo, err_o * (-_alpha_o))
     numba_add_at(_grad_j, _J_do, err_o * (-_beta_o))
     numba_add_at(_grad_j, _J_uw, err_w * (-_alpha_w))
@@ -330,10 +325,10 @@ def numba_grad_dk(err_Ik, err_ik, err_dk, err_j, _c_ik, _b_dk, _J_dk, _is_end, _
     _grad_dk[:] = (1 * err_Ik)[_is_end] + (-1 * err_j)[_J_dk] + (err_dk * _b_dk) + (err_ik * _c_ik)[_link_end]
     return _grad_dk
 
-@njit(float64[:](float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], float64[:],
+@njit(float64[:](float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], float64[:],
                  int64[:], int64[:], boolean[:], boolean[:], int64[:]),
       cache=True)
-def numba_grad_Ik(err_Ik, err_ik, err_uk, err_dk, _E_Ik, _A_uik, _A_dik, _A_duk, _A_udk, 
+def numba_grad_Ik(err_Ik, err_ik, err_uk, err_dk, _E_Ik, _A_ik, _A_uk, _A_dk, 
                   _forward_I_i, _backward_I_i, _is_start, _is_end, _kI):
     g = 9.81
     N = err_Ik.size
@@ -342,14 +337,14 @@ def numba_grad_Ik(err_Ik, err_ik, err_uk, err_dk, _E_Ik, _A_uik, _A_dik, _A_duk,
         k = _kI[I]
         if _is_start[I]:
             i = _forward_I_i[I]
-            _grad_Ik[I] = (err_uk[k] * g * _A_duk[k]) + (err_Ik[I] * _E_Ik[I]) + (err_ik[i] * -g * _A_uik[i])
+            _grad_Ik[I] = (err_uk[k] * g * _A_uk[k]) + (err_Ik[I] * _E_Ik[I]) + (err_ik[i] * -g * _A_ik[i])
         elif _is_end[I]:
             im1 = _backward_I_i[I]
-            _grad_Ik[I] = (err_ik[im1] * g * _A_dik[im1]) + (err_Ik[I] * _E_Ik[I]) + (err_dk[k] * -g * _A_udk[k])
+            _grad_Ik[I] = (err_ik[im1] * g * _A_ik[im1]) + (err_Ik[I] * _E_Ik[I]) + (err_dk[k] * -g * _A_dk[k])
         else:
             i = _forward_I_i[I]
             im1 = i - 1
-            _grad_Ik[I] = (err_ik[im1] * g * _A_dik[im1]) + (err_Ik[I] * _E_Ik[I]) + (err_ik[i] * -g * _A_uik[i])
+            _grad_Ik[I] = (err_ik[im1] * g * _A_ik[im1]) + (err_Ik[I] * _E_Ik[I]) + (err_ik[i] * -g * _A_ik[i])
     return _grad_Ik
 
 @njit(float64[:](float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], float64[:],
@@ -443,12 +438,9 @@ def compute_gradients(grad, errs, params_stat, params_dyn, coeffs, indexers,
     _c_uk = coeffs.c_uk
     _a_dk = coeffs.a_dk
     _b_dk = coeffs.b_dk
-    _A_uik = params_dyn.A_uik
-    _A_dik = params_dyn.A_dik
-    _A_uuk = params_dyn.A_uuk
-    _A_udk = params_dyn.A_udk
-    _A_duk = params_dyn.A_duk
-    _A_ddk = params_dyn.A_ddk
+    _A_ik = params_dyn.A_ik
+    _A_uk = params_dyn.A_uk
+    _A_dk = params_dyn.A_dk
     _theta_uk = params_dyn.theta_uk
     _theta_dk = params_dyn.theta_dk
     _alpha_o = coeffs.alpha_o
@@ -486,13 +478,13 @@ def compute_gradients(grad, errs, params_stat, params_dyn, coeffs, indexers,
     grad_p = grad.Q_p
     # Compute gradients
     grad_j[:] = numba_grad_j(err_j, err_uk, err_dk, err_o, err_w, err_p, 
-                               _A_sj, _B_uk, _B_dk, _dx_uk, _dx_dk, _A_uuk, _A_ddk, _theta_uk, _theta_dk,
+                               _A_sj, _B_uk, _B_dk, _dx_uk, _dx_dk, _A_uk, _A_dk, _theta_uk, _theta_dk,
                                _alpha_o, _beta_o, _alpha_w, _beta_w, _alpha_p, _beta_p,
                                _J_uk, _J_dk, _J_uo, _J_do, _J_uw, _J_dw, _J_up, _J_dp,
                                _bc, _dt)
     grad_uk[:] = numba_grad_uk(err_Ik, err_ik, err_uk, err_j, _a_ik, _b_uk, _J_uk, _is_start, _link_start)
     grad_dk[:] = numba_grad_dk(err_Ik, err_ik, err_dk, err_j, _c_ik, _b_dk, _J_dk, _is_end, _link_end)
-    grad_Ik[:] = numba_grad_Ik(err_Ik, err_ik, err_uk, err_dk, _E_Ik, _A_uik, _A_dik, _A_duk, _A_udk, 
+    grad_Ik[:] = numba_grad_Ik(err_Ik, err_ik, err_uk, err_dk, _E_Ik, _A_ik, _A_uk, _A_dk, 
                                _forward_I_i, _backward_I_i, _is_start, _is_end, _kI)
     grad_ik[:] = numba_grad_ik(err_Ik, err_ik, err_uk, err_dk, _a_ik, _b_ik, _c_ik, _c_uk, _a_dk, 
                             _link_start, _link_end, _ki, _Im1k, _Ip1k)

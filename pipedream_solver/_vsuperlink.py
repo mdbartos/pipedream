@@ -492,27 +492,27 @@ def numba_b_ik(dx_ik, dt, n_ik, Q_ik_t, h_ik, A_ik, R_ik,
 #    t_3 = u_ik * sigma_ik
 #    return t_0 + t_1 + t_2 + t_3
 
-@njit(float64[:](float64[:], float64[:], float64, float64[:], float64[:], float64[:], float64[:], float64),
-      cache=True)
-def numba_P_ik(Q_ik_t, dx_ik, dt, V_uik, V_dik, S_o_ik, sigma_ik, g=9.81):
-    """
-    Compute link coefficient 'P' for link i, superlink k.
-    """
-    t_0 = (Q_ik_t * dx_ik / dt) * sigma_ik
-    # TODO: Doubling gravitational force fixes backwater problem? Why?
-    t_1 = 2 * g * S_o_ik * V_uik
-    t_2 = 2 * g * S_o_ik * V_dik
-    return t_0 + t_1 + t_2
-
-#@njit(float64[:](float64[:], float64[:], float64, float64[:], float64[:], float64[:], float64),
+#@njit(float64[:](float64[:], float64[:], float64, float64[:], float64[:], float64[:], float64[:], float64),
 #      cache=True)
-#def numba_P_ik(Q_ik_t, dx_ik, dt, A_ik, S_o_ik, sigma_ik, g=9.81):
+#def numba_P_ik(Q_ik_t, dx_ik, dt, V_uik, V_dik, S_o_ik, sigma_ik, g=9.81):
 #    """
 #    Compute link coefficient 'P' for link i, superlink k.
 #    """
 #    t_0 = (Q_ik_t * dx_ik / dt) * sigma_ik
-#    t_1 = g * A_ik * S_o_ik * dx_ik
-#    return t_0 + t_1
+#    # TODO: Doubling gravitational force fixes backwater problem? Why?
+#    t_1 = 2 * g * S_o_ik * V_uik
+#    t_2 = 2 * g * S_o_ik * V_dik
+#    return t_0 + t_1 + t_2
+
+@njit(float64[:](float64[:], float64[:], float64, float64[:], float64[:], float64[:], float64),
+      cache=True)
+def numba_P_ik(Q_ik_t, dx_ik, dt, A_ik, S_o_ik, sigma_ik, g=9.81):
+    """
+    Compute link coefficient 'P' for link i, superlink k.
+    """
+    t_0 = (Q_ik_t * dx_ik / dt) * sigma_ik
+    t_1 = g * A_ik * S_o_ik * dx_ik
+    return t_0 + t_1
 
 @njit(float64(float64, float64, float64, float64, float64, float64),
       cache=True)
@@ -1447,10 +1447,10 @@ def numba_solve_pump_flows(H_j, u, _z_inv_j, _z_p, _dHp_max, _dHp_min, _a_p, _b_
     return _Qp_next
 
 @njit(int64(float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], float64[:],
-            float64[:], float64[:], float64[:], float64[:], float64[:], int64, int64[:], int64[:], int64[:]),
+            float64[:], float64[:], float64[:], float64[:], int64, int64[:], int64[:], int64[:]),
       cache=True)
 def numba_forward_recurrence(_T_ik, _U_Ik, _V_Ik, _W_Ik, _a_ik, _b_ik, _c_ik,
-                             _P_ik, _A_uik, _A_dik, _E_Ik, _D_Ik, NK, nk, _I_1k, _i_1k):
+                             _P_ik, _A_ik, _E_Ik, _D_Ik, NK, nk, _I_1k, _i_1k):
     g = 9.81
     for k in range(NK):
         # Start at junction 1
@@ -1460,10 +1460,10 @@ def numba_forward_recurrence(_T_ik, _U_Ik, _V_Ik, _W_Ik, _a_ik, _b_ik, _c_ik,
         _i_2 = _i_1 + 1
         nlinks = nk[k]
         _T_ik[_i_1] = T_1k(_a_ik[_i_1], _b_ik[_i_1], _c_ik[_i_1])
-        _U_Ik[_I_1] = U_1k(_E_Ik[_I_2], _c_ik[_i_1], _A_dik[_i_1], _T_ik[_i_1], g)
+        _U_Ik[_I_1] = U_1k(_E_Ik[_I_2], _c_ik[_i_1], _A_ik[_i_1], _T_ik[_i_1], g)
         _V_Ik[_I_1] = V_1k(_P_ik[_i_1], _D_Ik[_I_2], _c_ik[_i_1], _T_ik[_i_1],
                             _a_ik[_i_1], _D_Ik[_I_1])
-        _W_Ik[_I_1] = W_1k(_A_uik[_i_1], _T_ik[_i_1], _a_ik[_i_1], _E_Ik[_I_1], g)
+        _W_Ik[_I_1] = W_1k(_A_ik[_i_1], _T_ik[_i_1], _a_ik[_i_1], _E_Ik[_I_1], g)
         # Loop from junction 2 -> Nk
         for i in range(nlinks - 1):
             _i_next = _i_2 + i
@@ -1471,22 +1471,22 @@ def numba_forward_recurrence(_T_ik, _U_Ik, _V_Ik, _W_Ik, _a_ik, _b_ik, _c_ik,
             _Im1_next = _I_next - 1
             _Ip1_next = _I_next + 1
             _T_ik[_i_next] = T_ik(_a_ik[_i_next], _b_ik[_i_next], _c_ik[_i_next],
-                                  _A_uik[_i_next], _E_Ik[_I_next], _U_Ik[_Im1_next], g)
+                                  _A_ik[_i_next], _E_Ik[_I_next], _U_Ik[_Im1_next], g)
             _U_Ik[_I_next] = U_Ik(_E_Ik[_Ip1_next], _c_ik[_i_next],
-                                  _A_dik[_i_next], _T_ik[_i_next], g)
+                                  _A_ik[_i_next], _T_ik[_i_next], g)
             _V_Ik[_I_next] = V_Ik(_P_ik[_i_next], _a_ik[_i_next], _D_Ik[_I_next],
-                                  _D_Ik[_Ip1_next], _c_ik[_i_next], _A_uik[_i_next],
+                                  _D_Ik[_Ip1_next], _c_ik[_i_next], _A_ik[_i_next],
                                   _E_Ik[_I_next], _V_Ik[_Im1_next], _U_Ik[_Im1_next],
                                   _T_ik[_i_next], g)
-            _W_Ik[_I_next] = W_Ik(_A_uik[_i_next], _E_Ik[_I_next], _a_ik[_i_next],
+            _W_Ik[_I_next] = W_Ik(_A_ik[_i_next], _E_Ik[_I_next], _a_ik[_i_next],
                                   _W_Ik[_Im1_next], _U_Ik[_Im1_next], _T_ik[_i_next], g)
     return 1
 
 @njit(int64(float64[:], float64[:], float64[:], float64[:], float64[:], float64[:], float64[:],
-            float64[:], float64[:], float64[:], float64[:], float64[:], int64, int64[:], int64[:], int64[:]),
+            float64[:], float64[:], float64[:], float64[:], int64, int64[:], int64[:], int64[:]),
       cache=True)
 def numba_backward_recurrence(_O_ik, _X_Ik, _Y_Ik, _Z_Ik, _a_ik, _b_ik, _c_ik,
-                              _P_ik, _A_uik, _A_dik, _E_Ik, _D_Ik, NK, nk, _I_Nk, _i_nk):
+                              _P_ik, _A_ik, _E_Ik, _D_Ik, NK, nk, _I_Nk, _i_nk):
     g = 9.81
     for k in range(NK):
         _I_N = _I_Nk[k]
@@ -1496,23 +1496,23 @@ def numba_backward_recurrence(_O_ik, _X_Ik, _Y_Ik, _Z_Ik, _a_ik, _b_ik, _c_ik,
         _I_Np1 = _I_N + 1
         nlinks = nk[k]
         _O_ik[_i_n] = O_nk(_a_ik[_i_n], _b_ik[_i_n], _c_ik[_i_n])
-        _X_Ik[_I_N] = X_Nk(_A_uik[_i_n], _E_Ik[_I_N], _a_ik[_i_n], _O_ik[_i_n], g)
+        _X_Ik[_I_N] = X_Nk(_A_ik[_i_n], _E_Ik[_I_N], _a_ik[_i_n], _O_ik[_i_n], g)
         _Y_Ik[_I_N] = Y_Nk(_P_ik[_i_n], _D_Ik[_I_N], _a_ik[_i_n], _O_ik[_i_n],
                             _c_ik[_i_n], _D_Ik[_I_Np1])
-        _Z_Ik[_I_N] = Z_Nk(_A_dik[_i_n], _O_ik[_i_n], _c_ik[_i_n], _E_Ik[_I_Np1], g)
+        _Z_Ik[_I_N] = Z_Nk(_A_ik[_i_n], _O_ik[_i_n], _c_ik[_i_n], _E_Ik[_I_Np1], g)
         for i in range(nlinks - 1):
             _i_next = _i_nm1 - i
             _I_next = _I_Nm1 - i
             _Ip1_next = _I_next + 1
             _O_ik[_i_next] = O_ik(_a_ik[_i_next], _b_ik[_i_next], _c_ik[_i_next],
-                                  _A_dik[_i_next], _E_Ik[_Ip1_next], _X_Ik[_Ip1_next], g)
-            _X_Ik[_I_next] = X_Ik(_A_uik[_i_next], _E_Ik[_I_next], _a_ik[_i_next],
+                                  _A_ik[_i_next], _E_Ik[_Ip1_next], _X_Ik[_Ip1_next], g)
+            _X_Ik[_I_next] = X_Ik(_A_ik[_i_next], _E_Ik[_I_next], _a_ik[_i_next],
                                   _O_ik[_i_next], g)
             _Y_Ik[_I_next] = Y_Ik(_P_ik[_i_next], _a_ik[_i_next], _D_Ik[_I_next],
-                                  _D_Ik[_Ip1_next], _c_ik[_i_next], _A_dik[_i_next],
+                                  _D_Ik[_Ip1_next], _c_ik[_i_next], _A_ik[_i_next],
                                   _E_Ik[_Ip1_next], _Y_Ik[_Ip1_next], _X_Ik[_Ip1_next],
                                   _O_ik[_i_next], g)
-            _Z_Ik[_I_next] = Z_Ik(_A_dik[_i_next], _E_Ik[_Ip1_next], _c_ik[_i_next],
+            _Z_Ik[_I_next] = Z_Ik(_A_ik[_i_next], _E_Ik[_Ip1_next], _c_ik[_i_next],
                                   _Z_Ik[_Ip1_next], _X_Ik[_Ip1_next], _O_ik[_i_next], g)
     return 1
 
@@ -2212,25 +2212,14 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     _h_dik = params_dyn.h_dik
     _u_ik = params_dyn.u_ik
     _u_Ik = params_dyn.u_Ik
-    _u_uk = params_dyn.u_uk
-    _u_dk = params_dyn.u_dk
     _A_ik = params_dyn.A_ik
     _A_uk = params_dyn.A_uk
     _A_dk = params_dyn.A_dk
-    _A_uuk = params_dyn.A_uuk
-    _A_ddk = params_dyn.A_ddk
     _R_ik = params_dyn.R_ik
     _R_uk = params_dyn.R_uk
     _R_dk = params_dyn.R_dk
     _theta_uk = params_dyn.theta_uk
     _theta_dk = params_dyn.theta_dk
-    _V_uik = params_dyn.V_uik
-    _V_dik = params_dyn.V_dik
-    _V_uuk = params_dyn.V_uuk
-    _V_duk = params_dyn.V_duk
-    _V_udk = params_dyn.V_udk
-    _V_ddk = params_dyn.V_ddk
-    _ki = indexers.ki
     _Ik = indexers.Ik
     _Ip1k = indexers.Ip1k
     # Output variables
@@ -2256,8 +2245,7 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     _c_ik[:] = numba_c_ik(_u_Ik[_Ip1k], _sigma_ik)
     _b_ik[:] = numba_b_ik(_dx_ik, _dt, _n_ik, _Q_ik_next, _h_ik, _A_ik, _R_ik, _A_c_ik,
                         _C_ik, _a_ik, _c_ik, _ctrl, _sigma_ik, _Sf_method_ik, g)
-    _P_ik[:] = numba_P_ik(_Q_ik_prev, _dx_ik, _dt, _V_uik, _V_dik, _S_o_ik,
-                        _sigma_ik, g)
+    _P_ik[:] = numba_P_ik(_Q_ik_prev, _dx_ik, _dt, _A_ik, _S_o_ik, _sigma_ik, g)
     # Compute momentum coefficients for upstream boundary
     # TODO: Use cached version
     _ctrl_uk = np.ones(NK, dtype=np.bool_)
@@ -2267,8 +2255,8 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     # TODO: _h_uk should be defined as the average, not just first link
     _b_uk[:] = numba_b_ik(_dx_uk, _dt, _n_uk, _Q_uk_next, _h_uik, _A_uk, _R_uk, _A_uk,
                         _C_uk, _a_uk, _c_uk, _ctrl_uk , _sigma_uk, _Sf_method_uk, g)
-    _P_uk[:] = numba_P_ik(_Q_uk_prev, _dx_uk, _dt, _V_uuk, _V_duk, _S_o_uk, _sigma_uk, g)
-    _P_uk[:] -= g * _A_uuk * _theta_uk * _z_inv_uk
+    _P_uk[:] = numba_P_ik(_Q_uk_prev, _dx_uk, _dt, _A_uk, _S_o_uk, _sigma_uk, g)
+    _P_uk[:] -= g * _A_uk * _theta_uk * _z_inv_uk
     # Compute momentum coefficients for downstream boundary
     # TODO: Use cached version
     _ctrl_dk = np.ones(NK, dtype=np.bool_)
@@ -2277,8 +2265,8 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     #_c_dk[:] = np.zeros(NK, dtype=np.float64)
     _b_dk[:] = numba_b_ik(_dx_dk, _dt, _n_dk, _Q_dk_next, _h_dik, _A_dk, _R_dk, _A_dk,
                         _C_dk, _a_dk, _c_dk, _ctrl_dk , _sigma_dk, _Sf_method_dk, g)
-    _P_dk[:] = numba_P_ik(_Q_dk_prev, _dx_dk, _dt, _V_udk, _V_ddk, _S_o_dk, _sigma_dk, g)
-    _P_dk[:] += g * _A_ddk * _theta_dk * _z_inv_dk
+    _P_dk[:] = numba_P_ik(_Q_dk_prev, _dx_dk, _dt, _A_dk, _S_o_dk, _sigma_dk, g)
+    _P_dk[:] += g * _A_dk * _theta_dk * _z_inv_dk
     return _a_ik, _b_ik, _c_ik, _P_ik, _a_uk, _b_uk, _c_uk, _a_dk, _b_dk, _c_dk, _P_dk
 
 @njit(cache=True)
@@ -2316,8 +2304,7 @@ def forward_recurrence(params_dyn, coeffs, indexers, NK, nk):
     params_dyn = params_dyn[0]
     coeffs = coeffs[0]
     indexers = indexers[0]
-    _A_uik = params_dyn.A_uik
-    _A_dik = params_dyn.A_dik
+    _A_ik = params_dyn.A_ik
     _E_Ik = coeffs.E_Ik
     _D_Ik = coeffs.D_Ik
     _a_ik = coeffs.a_ik
@@ -2331,7 +2318,7 @@ def forward_recurrence(params_dyn, coeffs, indexers, NK, nk):
     _I_1k = indexers.I_1k
     _i_1k = indexers.i_1k
     numba_forward_recurrence(_T_ik, _U_Ik, _V_Ik, _W_Ik, _a_ik, _b_ik, _c_ik,
-                             _P_ik, _A_uik, _A_dik, _E_Ik, _D_Ik, NK, nk, _I_1k, _i_1k)
+                             _P_ik, _A_ik, _E_Ik, _D_Ik, NK, nk, _I_1k, _i_1k)
     return _T_ik, _U_Ik, _V_Ik, _W_Ik
 
 @njit(cache=True)
@@ -2341,8 +2328,7 @@ def backward_recurrence(params_dyn, coeffs, indexers, NK, nk):
     indexers = indexers[0]
     _I_Nk = indexers.I_Nk
     _i_nk = indexers.i_nk
-    _A_uik = params_dyn.A_uik
-    _A_dik = params_dyn.A_dik
+    _A_ik = params_dyn.A_ik
     _E_Ik = coeffs.E_Ik
     _D_Ik = coeffs.D_Ik
     _a_ik = coeffs.a_ik
@@ -2354,7 +2340,7 @@ def backward_recurrence(params_dyn, coeffs, indexers, NK, nk):
     _Y_Ik = coeffs.Y_Ik
     _Z_Ik = coeffs.Z_Ik
     numba_backward_recurrence(_O_ik, _X_Ik, _Y_Ik, _Z_Ik, _a_ik, _b_ik, _c_ik,
-                                _P_ik, _A_uik, _A_dik, _E_Ik, _D_Ik, NK, nk, _I_Nk, _i_nk)
+                                _P_ik, _A_ik, _E_Ik, _D_Ik, NK, nk, _I_Nk, _i_nk)
     return _O_ik, _X_Ik, _Y_Ik, _Z_Ik
 
 @njit(cache=True)
@@ -2410,10 +2396,8 @@ def superlink_boundary_flow_coefficients(params_dyn, coeffs, indexers):
         params_dyn = params_dyn[0]
         coeffs = coeffs[0]
         indexers = indexers[0]
-        A_uuk = params_dyn.A_uuk
-        A_udk = params_dyn.A_udk
-        A_duk = params_dyn.A_duk
-        A_ddk = params_dyn.A_ddk
+        A_uk = params_dyn.A_uk
+        A_dk = params_dyn.A_dk
         theta_uk = params_dyn.theta_uk
         theta_dk = params_dyn.theta_dk
         _U_Ik = coeffs.U_Ik
@@ -2458,14 +2442,14 @@ def superlink_boundary_flow_coefficients(params_dyn, coeffs, indexers):
         d = X_1k + E_1k
         e = Y_1k - D_1k
         f = D_Np1k + V_Nk
-        q = (-A_udk * g + a_dk * U_Nk)
-        r = (A_duk * g + c_uk * X_1k)
+        q = (-A_dk * g + a_dk * U_Nk)
+        r = (A_uk * g + c_uk * X_1k)
         s = a * b_dk
         t = d * b_uk
         u = (a_dk + b_dk)
         v = (b_uk + c_uk)
-        w = (A_duk * g - c_uk * E_1k)
-        x = (A_udk * g - a_dk * E_Np1k)
+        w = (A_uk * g - c_uk * E_1k)
+        x = (A_dk * g - a_dk * E_Np1k)
         y = (c_uk * D_1k - P_uk)
         z = (P_dk - b_dk * D_Np1k - u * V_Nk)
         p = (d * P_uk + w * Y_1k - r * D_1k)
@@ -2473,10 +2457,10 @@ def superlink_boundary_flow_coefficients(params_dyn, coeffs, indexers):
         m = (P_uk + b_uk * D_1k - v * Y_1k)
         o = (a * P_dk - x * V_Nk + q * D_Np1k)
         # Create inverse matrix
-        aa = A_uuk * theta_uk * g * ((c * b * u) - d * (q + s))
-        bb = A_ddk * theta_dk * g * (b * w) 
-        cc = A_uuk * theta_uk * g * (c * x)
-        dd = A_ddk * theta_dk * g * (a * (r + t) - (c * b * v))
+        aa = A_uk * theta_uk * g * ((c * b * u) - d * (q + s))
+        bb = A_dk * theta_dk * g * (b * w) 
+        cc = A_uk * theta_uk * g * (c * x)
+        dd = A_dk * theta_dk * g * (a * (r + t) - (c * b * v))
         ee = (-p * (q + s) - (b * c * u * y) - (b * w * z))
         ff = (-o * (r + t) + (b * c * v * n) + (c * x * m))
         denom =  (c * b * u * v) - (q + s) * (r + t)
