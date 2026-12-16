@@ -41,11 +41,8 @@ def numba_hydraulic_geometry(_A_ik, _Pe_ik, _R_ik, _B_ik, _h_Ik,
     n = len(_ik)
     for i in range(n):
         I = _Ik[i]
-        #Ip1 = I + 1
         geom_code = _geom_codes[i]
         h_i = _h_Ik[I]
-        #h_Ip1 = _h_Ik[Ip1]
-        #h_i = (h_I + h_Ip1) / 2
         g1_i = _g1_ik[i]
         g2_i = _g2_ik[i]
         g3_i = _g3_ik[i]
@@ -368,6 +365,38 @@ def numba_compute_tabular_storage_volumes(h_j, V_sj, hs, As, Vs, sjs, sts, inds,
             V_sj[sj] = (1 - frac) * V_range[ix - 1] + (frac) * V_range[ix]
     return V_sj
 
+@njit
+def compute_link_storage_volumes(params_stat, params_dyn):
+    # Import instance variables
+    params_stat = params_stat[0]
+    params_dyn = params_dyn[0]
+    dx_ik = params_stat.dx_ik
+    dx_uk = params_stat.dx_uk
+    dx_dk = params_stat.dx_dk
+    A_ik = params_dyn.A_ik
+    A_uik = params_dyn.A_uik
+    A_dik = params_dyn.A_dik
+    A_uk = params_dyn.A_uk
+    A_uuk = params_dyn.A_uuk
+    A_duk = params_dyn.A_duk
+    A_dk = params_dyn.A_dk
+    A_udk = params_dyn.A_udk
+    A_ddk = params_dyn.A_ddk
+    # Output variables
+    V_uik = params_dyn.V_uik
+    V_dik = params_dyn.V_dik
+    V_uuk = params_dyn.V_uuk
+    V_duk = params_dyn.V_duk
+    V_udk = params_dyn.V_udk
+    V_ddk = params_dyn.V_ddk
+    # Compute upstream frustum
+    V_uik[:] = (1. / 3.) * (dx_ik / 2.) * (A_uik + A_ik + np.sqrt(A_uik * A_ik))
+    V_dik[:] = (1. / 3.) * (dx_ik / 2.) * (A_dik + A_ik + np.sqrt(A_dik * A_ik))
+    V_uuk[:] = (1. / 3.) * (dx_uk / 2.) * (A_uuk + A_uk + np.sqrt(A_uuk * A_uk))
+    V_duk[:] = (1. / 3.) * (dx_uk / 2.) * (A_duk + A_uk + np.sqrt(A_duk * A_uk))
+    V_udk[:] = (1. / 3.) * (dx_dk / 2.) * (A_udk + A_dk + np.sqrt(A_udk * A_dk))
+    V_ddk[:] = (1. / 3.) * (dx_dk / 2.) * (A_ddk + A_dk + np.sqrt(A_ddk * A_dk))
+
 @njit(float64(float64, float64, float64, float64, float64, float64, float64))
 def friction_slope(Q_ik_t, dx_ik, A_ik, R_ik, n_ik, Sf_method_ik, g=9.81):
     if A_ik > 0:
@@ -433,7 +462,8 @@ def numba_b_ik(dx_ik, dt, n_ik, Q_ik_t, h_ik, A_ik, R_ik,
     for n in range(k):
         S_f = friction_slope(Q_ik_t[n], dx_ik[n], A_ik[n], R_ik[n],
                                 n_ik[n], Sf_method_ik[n], g)
-        t_1[n] = S_f * scaling_function(h_ik[n], 1e-3, 2.)
+        #t_1[n] = S_f * scaling_function(h_ik[n], 1e-3, 2.)
+        t_1[n] = S_f
     t_2 = np.zeros(ctrl.size)
     cond = ctrl
     t_2[cond] = C_ik[cond] * np.abs(Q_ik_t[cond]) / 2 / g / A_c_ik[cond]**2
@@ -462,15 +492,27 @@ def numba_b_ik(dx_ik, dt, n_ik, Q_ik_t, h_ik, A_ik, R_ik,
 #    t_3 = u_ik * sigma_ik
 #    return t_0 + t_1 + t_2 + t_3
 
-@njit(float64[:](float64[:], float64[:], float64, float64[:], float64[:], float64[:], float64),
+@njit(float64[:](float64[:], float64[:], float64, float64[:], float64[:], float64[:], float64[:], float64),
       cache=True)
-def numba_P_ik(Q_ik_t, dx_ik, dt, A_ik, S_o_ik, sigma_ik, g=9.81):
+def numba_P_ik(Q_ik_t, dx_ik, dt, V_uik, V_dik, S_o_ik, sigma_ik, g=9.81):
     """
     Compute link coefficient 'P' for link i, superlink k.
     """
     t_0 = (Q_ik_t * dx_ik / dt) * sigma_ik
-    t_1 = g * A_ik * S_o_ik * dx_ik
-    return t_0 + t_1
+    # TODO: Doubling gravitational force fixes backwater problem? Why?
+    t_1 = 2 * g * S_o_ik * V_uik
+    t_2 = 2 * g * S_o_ik * V_dik
+    return t_0 + t_1 + t_2
+
+#@njit(float64[:](float64[:], float64[:], float64, float64[:], float64[:], float64[:], float64),
+#      cache=True)
+#def numba_P_ik(Q_ik_t, dx_ik, dt, A_ik, S_o_ik, sigma_ik, g=9.81):
+#    """
+#    Compute link coefficient 'P' for link i, superlink k.
+#    """
+#    t_0 = (Q_ik_t * dx_ik / dt) * sigma_ik
+#    t_1 = g * A_ik * S_o_ik * dx_ik
+#    return t_0 + t_1
 
 @njit(float64(float64, float64, float64, float64, float64, float64),
       cache=True)
@@ -1826,19 +1868,6 @@ def link_hydraulic_geometry(states, params_stat, params_dyn, indexers, _is_irreg
         _transect_codes = params_stat.transect_codes
         _transect_inds = params_stat.transect_inds
         _transect_lens = params_stat.transect_lens
-        # TODO: Remove
-#        n = len(_ik)
-#        for i in range(n):
-#            _Im1 = _Ik[i]
-#            _Ip1 = _Ip1k[i]
-#            _Q_i = _Q_ik[i]
-#            if _Q_i > 0:
-#                _h_ik[i] = _h_Ik[_Im1]
-#            elif _Q_i < 0:
-#                _h_ik[i] = _h_Ik[_Ip1]
-#            else:
-#                _h_ik[i] = (max(_h_Ik[_Im1] + _z_inv_Ik[_Im1], _h_Ik[_Ip1] + _z_inv_Ik[_Ip1]) 
-#                          + min(-_z_inv_Ik[_Im1], -_z_inv_Ik[_Ip1]))
         # Compute hydraulic geometry for regular geometries
         numba_hydraulic_geometry(_A_uik, _Pe_uik, _R_uik, _B_uik, _h_Ik,
                                  _g1_ik, _g2_ik, _g3_ik, _g4_ik, _g5_ik, _g6_ik, _g7_ik,
@@ -1860,35 +1889,6 @@ def link_hydraulic_geometry(states, params_stat, params_dyn, indexers, _is_irreg
                                     _transect_Rs, _transect_codes, _transect_inds,
                                     _transect_lens, _Ip1k, _ik)
             # TODO: Add link hydraulic geometry for transects
-        #_h_ik[:] = (_h_Ik[_Ik] + _h_Ik[_Ip1k]) / 2
-        #_A_ik[:] = (_A_uik + _A_dik) / 2
-        #_Pe_ik[:] = (_Pe_uik + _Pe_dik) / 2
-        #_R_ik[:] = (_R_uik + _R_dik) / 2
-        #_B_ik[:] = (_B_uik + _B_dik) / 2
-#        for i in range(n):
-#            _Im1 = _Ik[i]
-#            _Ip1 = _Ip1k[i]
-#            _Q_i = _Q_ik[i]
-#            if _Q_i > 0:
-#                _h_ik[i] = _h_Ik[_Im1]
-#                _A_ik[i] = _A_uik[i]
-#                _Pe_ik[i] = _Pe_uik[i]
-#                _R_ik[i] = _R_uik[i]
-#                _B_ik[i] = _B_uik[i]
-#            elif _Q_i < 0:
-#                _h_ik[i] = _h_Ik[_Ip1]
-#                _A_ik[i] = _A_dik[i]
-#                _Pe_ik[i] = _Pe_dik[i]
-#                _R_ik[i] = _R_dik[i]
-#                _B_ik[i] = _B_dik[i]
-#            else:
-#                # TODO: Need to recompute geometries instead of averaging
-#                _h_ik[i] = (max(_h_Ik[_Im1] + _z_inv_Ik[_Im1], _h_Ik[_Ip1] + _z_inv_Ik[_Ip1]) 
-#                          + min(-_z_inv_Ik[_Im1], -_z_inv_Ik[_Ip1]))
-#                _A_ik[i] = (_A_uik[i] + _A_dik[i]) / 2
-#                _Pe_ik[i] = (_Pe_uik[i] + _Pe_dik[i]) / 2
-#                _R_ik[i] = (_R_uik[i] + _R_dik[i]) / 2
-#                _B_ik[i] = (_R_uik[i] + _B_dik[i]) / 2
 
 
 @njit(cache=True)
@@ -2224,6 +2224,12 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     _R_dk = params_dyn.R_dk
     _theta_uk = params_dyn.theta_uk
     _theta_dk = params_dyn.theta_dk
+    _V_uik = params_dyn.V_uik
+    _V_dik = params_dyn.V_dik
+    _V_uuk = params_dyn.V_uuk
+    _V_duk = params_dyn.V_duk
+    _V_udk = params_dyn.V_udk
+    _V_ddk = params_dyn.V_ddk
     _ki = indexers.ki
     _Ik = indexers.Ik
     _Ip1k = indexers.Ip1k
@@ -2244,14 +2250,13 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     #_ctrl = params_stat.ctrl
     #_link_start = indexers.link_start
     #_link_end = indexers.link_end
-
     g = 9.81
     # Compute momentum coefficients for links
     _a_ik[:] = numba_a_ik(_u_Ik[_Ik], _sigma_ik)
     _c_ik[:] = numba_c_ik(_u_Ik[_Ip1k], _sigma_ik)
     _b_ik[:] = numba_b_ik(_dx_ik, _dt, _n_ik, _Q_ik_next, _h_ik, _A_ik, _R_ik, _A_c_ik,
                         _C_ik, _a_ik, _c_ik, _ctrl, _sigma_ik, _Sf_method_ik, g)
-    _P_ik[:] = numba_P_ik(_Q_ik_prev, _dx_ik, _dt, _A_ik, _S_o_ik,
+    _P_ik[:] = numba_P_ik(_Q_ik_prev, _dx_ik, _dt, _V_uik, _V_dik, _S_o_ik,
                         _sigma_ik, g)
     # Compute momentum coefficients for upstream boundary
     # TODO: Use cached version
@@ -2262,7 +2267,7 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     # TODO: _h_uk should be defined as the average, not just first link
     _b_uk[:] = numba_b_ik(_dx_uk, _dt, _n_uk, _Q_uk_next, _h_uik, _A_uk, _R_uk, _A_uk,
                         _C_uk, _a_uk, _c_uk, _ctrl_uk , _sigma_uk, _Sf_method_uk, g)
-    _P_uk[:] = numba_P_ik(_Q_uk_prev, _dx_uk, _dt, _A_uk, _S_o_uk, _sigma_uk, g)
+    _P_uk[:] = numba_P_ik(_Q_uk_prev, _dx_uk, _dt, _V_uuk, _V_duk, _S_o_uk, _sigma_uk, g)
     _P_uk[:] -= g * _A_uuk * _theta_uk * _z_inv_uk
     # Compute momentum coefficients for downstream boundary
     # TODO: Use cached version
@@ -2272,7 +2277,7 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     #_c_dk[:] = np.zeros(NK, dtype=np.float64)
     _b_dk[:] = numba_b_ik(_dx_dk, _dt, _n_dk, _Q_dk_next, _h_dik, _A_dk, _R_dk, _A_dk,
                         _C_dk, _a_dk, _c_dk, _ctrl_dk , _sigma_dk, _Sf_method_dk, g)
-    _P_dk[:] = numba_P_ik(_Q_dk_prev, _dx_dk, _dt, _A_dk, _S_o_dk, _sigma_dk, g)
+    _P_dk[:] = numba_P_ik(_Q_dk_prev, _dx_dk, _dt, _V_udk, _V_ddk, _S_o_dk, _sigma_dk, g)
     _P_dk[:] += g * _A_ddk * _theta_dk * _z_inv_dk
     return _a_ik, _b_ik, _c_ik, _P_ik, _a_uk, _b_uk, _c_uk, _a_dk, _b_dk, _c_dk, _P_dk
 
@@ -3275,6 +3280,7 @@ def interpolate_velocities_at_junctions(states, params_stat, params_dyn, indexer
     params_stat = params_stat[0]
     params_dyn = params_dyn[0]
     indexers = indexers[0]
+    h_Ik = states.h_Ik
     u_ik = params_dyn.u_ik
     u_uk = params_dyn.u_uk
     u_dk = params_dyn.u_dk
@@ -3287,8 +3293,11 @@ def interpolate_velocities_at_junctions(states, params_stat, params_dyn, indexer
     for I in range(N):
         k = _kI[I]
         Fr_I = _Fr_Ik[I]
+        h_I = h_Ik[I]
         a = froude_weight(Fr_I)
-        if _is_start[I]:
+        if h_I <= 1e-5:
+            u_Ik[I] = 0.
+        elif _is_start[I]:
             i = _forward_I_i[I]
             u_Ik[I] = a * u_uk[k] + (1 - a) * u_ik[i]
         elif _is_end[I]:

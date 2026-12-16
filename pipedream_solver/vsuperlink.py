@@ -466,10 +466,12 @@ class vSuperLink(nSuperLink):
                                       ('Pe_uik', np.float64, (self.Nik,)),
                                       ('R_uik', np.float64, (self.Nik,)),
                                       ('B_uik', np.float64, (self.Nik,)),
+                                      ('V_uik', np.float64, (self.Nik,)),
                                       ('A_dik', np.float64, (self.Nik,)),
                                       ('Pe_dik', np.float64, (self.Nik,)),
                                       ('R_dik', np.float64, (self.Nik,)),
                                       ('B_dik', np.float64, (self.Nik,)),
+                                      ('V_dik', np.float64, (self.Nik,)),
                                       ('Fr_ik', np.float64, (self.Nik,)),
                                       # Dynamic link upstream end parameters
                                       ('theta_uk', np.float64, (self.NK,)),
@@ -484,10 +486,12 @@ class vSuperLink(nSuperLink):
                                       ('Pe_uuk', np.float64, (self.NK,)),
                                       ('R_uuk', np.float64, (self.NK,)),
                                       ('B_uuk', np.float64, (self.NK,)),
+                                      ('V_uuk', np.float64, (self.NK,)),
                                       ('A_duk', np.float64, (self.NK,)),
                                       ('Pe_duk', np.float64, (self.NK,)),
                                       ('R_duk', np.float64, (self.NK,)),
                                       ('B_duk', np.float64, (self.NK,)),
+                                      ('V_duk', np.float64, (self.NK,)),
                                       ('Fr_uk', np.float64, (self.NK,)),
                                       # Dynamic link downstream end parameters
                                       ('theta_dk', np.float64, (self.NK,)),
@@ -502,10 +506,12 @@ class vSuperLink(nSuperLink):
                                       ('Pe_udk', np.float64, (self.NK,)),
                                       ('R_udk', np.float64, (self.NK,)),
                                       ('B_udk', np.float64, (self.NK,)),
+                                      ('V_udk', np.float64, (self.NK,)),
                                       ('A_ddk', np.float64, (self.NK,)),
                                       ('Pe_ddk', np.float64, (self.NK,)),
                                       ('R_ddk', np.float64, (self.NK,)),
                                       ('B_ddk', np.float64, (self.NK,)),
+                                      ('V_ddk', np.float64, (self.NK,)),
                                       ('Fr_dk', np.float64, (self.NK,)),
                                       # Dynamic junction parameters
                                       ('u_Ik', np.float64, (self.NIk,)),
@@ -1428,6 +1434,7 @@ class vSuperLink(nSuperLink):
         # Compute storage areas
         compute_storage_volumes(state, params_static, params_dynamic, indexers, 
                                 _functional, _tabular, min_depth)
+        compute_link_storage_volumes(params_static, params_dynamic)
         # TODO: Temporary to maintain compatibility
         #return _V_sj
 
