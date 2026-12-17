@@ -289,7 +289,7 @@ class nSuperLink(SuperLink):
                  inertial_damping=False, bc_method='z',
                  exit_hydraulics=False, auto_permute=False,
                  end_length=None, end_method='b', internal_links=4, mobile_elements=False,
-                 end_loss_smoothing=0.0):
+                 end_loss_smoothing=0.1):
         super().__init__(superlinks, superjunctions,
                          links, junctions, transects, storages,
                          orifices, weirs, pumps, dt, sparse,

@@ -407,14 +407,22 @@ def _hillslope_run(n_steps=20, **kwargs):
         model.step(dt=10, Q_in=Q_in, Q_0Ik=Q_0Ik)
     return model
 
-def test_end_loss_smoothing_off_by_default():
-    # end_loss_smoothing=0 (the default) must give exactly the previous behaviour
+def test_end_loss_smoothing_on_by_default():
+    # on by default at 0.1 s: the default run is the explicit 0.1 s run
     default = _hillslope_run()
-    explicit = _hillslope_run(end_loss_smoothing=0.0)
-    assert default.end_loss_smoothing == 0.0
+    explicit = _hillslope_run(end_loss_smoothing=0.1)
+    assert default.end_loss_smoothing == 0.1
     for name in ('H_j', 'Q_ik', 'Q_uk', 'Q_dk', 'h_Ik'):
         assert np.array_equal(getattr(default, name), getattr(explicit, name)), name
-    assert np.array_equal(default.end_loss_flow('uk', np.array([-2., 3.]), 1.0), [2., 3.])
+
+def test_end_loss_smoothing_zero_is_unsmoothed():
+    # 0 switches it off: |Q| as it stands, whatever came before
+    off = _hillslope_run(end_loss_smoothing=0.0)
+    assert off.end_loss_smoothing == 0.0
+    off.t = 5.0
+    assert np.array_equal(off.end_loss_flow('uk', np.array([-2., 3.]), 1.0), [2., 3.])
+    off.t = 6.0
+    assert np.array_equal(off.end_loss_flow('uk', np.array([0.5, 0.1]), 1.0), [0.5, 0.1])
 
 def test_end_loss_smoothing_exponential():
     model = nSuperLink(hillslope_superlinks, hillslope_superjunctions,

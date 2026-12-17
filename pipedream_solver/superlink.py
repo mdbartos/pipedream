@@ -254,15 +254,16 @@ class SuperLink():
     end_loss_smoothing: float
         Time scale (s) over which the flow used in each superlink's end-loss
         term (the Zahner boundary condition, C |Q| / (2 g A^2)) is smoothed.
-        0 (the default) uses the flow from the previous step, as before.
-        That term takes Q from the step before, so where a superlink end runs
+        The default is 0.1 s; 0 uses the flow from the previous step unsmoothed,
+        as pipedream did before this option. That term takes Q from the step before, so where a superlink end runs
         part full (small A) it can feed back on itself and flip between a large
         and a small flow every step for as long as the end stays part full. A
         positive value smooths |Q| exponentially, Q_s += ts (|Q| - Q_s) with
         ts = dt / max(dt, end_loss_smoothing), the same smoothing ANUGA's
         culvert operators apply to their discharge. The loss coefficient is
         applied unchanged, and in steady flow Q_s = |Q|, so a steady solution is
-        exactly the unsmoothed one. 0.1 s stops the flip in the cases tested.
+        exactly the unsmoothed one. 0.1 s stops the flip in the cases tested and is
+        well under the time scale of a pipe network's flows.
 
     Methods:
     -----------
@@ -299,7 +300,7 @@ class SuperLink():
                  inertial_damping=False, bc_method='z',
                  exit_hydraulics=False, auto_permute=False,
                  end_length=None, end_method='b', internal_links=4,
-                 mobile_elements=False, end_loss_smoothing=0.0):
+                 mobile_elements=False, end_loss_smoothing=0.1):
         # Copy input tables to prevent modification
         superjunctions = copy.deepcopy(superjunctions)
         superlinks = copy.deepcopy(superlinks)
