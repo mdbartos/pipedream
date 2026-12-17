@@ -504,14 +504,14 @@ def numba_b_ik(dx_ik, dt, n_ik, Q_ik_t, h_ik, A_ik, R_ik,
 #    t_2 = 2 * g * S_o_ik * V_dik
 #    return t_0 + t_1 + t_2
 
-@njit(float64[:](float64[:], float64[:], float64, float64[:], float64[:], float64[:], float64),
+@njit(float64[:](float64[:], float64[:], float64, float64[:], float64[:], float64[:], float64[:], float64),
       cache=True)
-def numba_P_ik(Q_ik_t, dx_ik, dt, A_ik, S_o_ik, sigma_ik, g=9.81):
+def numba_P_ik(Q_ik_t, dx_ik, dt, A_ik, A_min_ik, S_o_ik, sigma_ik, g=9.81):
     """
     Compute link coefficient 'P' for link i, superlink k.
     """
     t_0 = (Q_ik_t * dx_ik / dt) * sigma_ik
-    t_1 = g * A_ik * S_o_ik * dx_ik
+    t_1 = g * (A_ik - A_min_ik) * S_o_ik * dx_ik
     return t_0 + t_1
 
 @njit(float64(float64, float64, float64, float64, float64, float64),
@@ -735,10 +735,11 @@ def numba_u_ik(_Q_ik, _A_ik, _A_ik_min, _u_ik):
         _Q_i = _Q_ik[i]
         _A_i = _A_ik[i]
         _A_i_min = _A_ik_min[i]
-        if _A_i > _A_i_min:
-            _u_ik[i] = _Q_i / _A_i
-        else:
-            _u_ik[i] = 0.
+        _u_ik[i] = _Q_i / (_A_i + _A_i_min**2 / _A_i)
+        #if _A_i > _A_i_min:
+        #    _u_ik[i] = _Q_i / _A_i
+        #else:
+        #    _u_ik[i] = 0.
     return _u_ik
 
 # NOTE: This writes to u_ik in place
@@ -2207,6 +2208,9 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     _Sf_method_dk = params_stat.Sf_method_dk
     _z_inv_uk = params_stat.z_inv_uk
     _z_inv_dk = params_stat.z_inv_dk
+    _A_ik_min = params_stat.A_ik_min
+    _A_uk_min = params_stat.A_uk_min
+    _A_dk_min = params_stat.A_dk_min
     _h_ik = params_dyn.h_ik
     _h_uik = params_dyn.h_uik
     _h_dik = params_dyn.h_dik
@@ -2245,7 +2249,7 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     _c_ik[:] = numba_c_ik(_u_Ik[_Ip1k], _sigma_ik)
     _b_ik[:] = numba_b_ik(_dx_ik, _dt, _n_ik, _Q_ik_next, _h_ik, _A_ik, _R_ik, _A_c_ik,
                         _C_ik, _a_ik, _c_ik, _ctrl, _sigma_ik, _Sf_method_ik, g)
-    _P_ik[:] = numba_P_ik(_Q_ik_prev, _dx_ik, _dt, _A_ik, _S_o_ik, _sigma_ik, g)
+    _P_ik[:] = numba_P_ik(_Q_ik_prev, _dx_ik, _dt, _A_ik, _A_ik_min, _S_o_ik, _sigma_ik, g)
     # Compute momentum coefficients for upstream boundary
     # TODO: Use cached version
     _ctrl_uk = np.ones(NK, dtype=np.bool_)
@@ -2255,7 +2259,7 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     # TODO: _h_uk should be defined as the average, not just first link
     _b_uk[:] = numba_b_ik(_dx_uk, _dt, _n_uk, _Q_uk_next, _h_uik, _A_uk, _R_uk, _A_uk,
                         _C_uk, _a_uk, _c_uk, _ctrl_uk , _sigma_uk, _Sf_method_uk, g)
-    _P_uk[:] = numba_P_ik(_Q_uk_prev, _dx_uk, _dt, _A_uk, _S_o_uk, _sigma_uk, g)
+    _P_uk[:] = numba_P_ik(_Q_uk_prev, _dx_uk, _dt, _A_uk, _A_uk_min, _S_o_uk, _sigma_uk, g)
     _P_uk[:] -= g * _A_uk * _theta_uk * _z_inv_uk
     # Compute momentum coefficients for downstream boundary
     # TODO: Use cached version
@@ -2265,7 +2269,7 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     #_c_dk[:] = np.zeros(NK, dtype=np.float64)
     _b_dk[:] = numba_b_ik(_dx_dk, _dt, _n_dk, _Q_dk_next, _h_dik, _A_dk, _R_dk, _A_dk,
                         _C_dk, _a_dk, _c_dk, _ctrl_dk , _sigma_dk, _Sf_method_dk, g)
-    _P_dk[:] = numba_P_ik(_Q_dk_prev, _dx_dk, _dt, _A_dk, _S_o_dk, _sigma_dk, g)
+    _P_dk[:] = numba_P_ik(_Q_dk_prev, _dx_dk, _dt, _A_dk, _A_dk_min, _S_o_dk, _sigma_dk, g)
     _P_dk[:] += g * _A_dk * _theta_dk * _z_inv_dk
     return _a_ik, _b_ik, _c_ik, _P_ik, _a_uk, _b_uk, _c_uk, _a_dk, _b_dk, _c_dk, _P_dk
 
@@ -3144,9 +3148,15 @@ def interpolate_junction_geometries(params_dyn, indexers, _is_start, _is_end):
                                           _kI, _forward_I_i, _backward_I_i, _is_start, _is_end) 
 
 @njit
-def compute_froude_numbers(params_dyn, indexers):
+def compute_froude_numbers(states, params_stat, params_dyn, indexers):
+    states = states[0]
+    params_stat = params_stat[0]
     params_dyn = params_dyn[0]
     indexers = indexers[0]
+    H_j = states.H_j
+    _z_inv_j = params_stat.z_inv_j
+    _z_inv_uk = params_stat.z_inv_uk
+    _z_inv_dk = params_stat.z_inv_dk
     _u_ik = params_dyn.u_ik
     _u_uk = params_dyn.u_uk
     _u_dk = params_dyn.u_dk
@@ -3159,6 +3169,8 @@ def compute_froude_numbers(params_dyn, indexers):
     _A_uk = params_dyn.A_uk
     _A_dk = params_dyn.A_dk
     _A_Ik = params_dyn.A_Ik
+    _J_uk = indexers.J_uk
+    _J_dk = indexers.J_dk
     # Output variables
     _Fr_ik = params_dyn.Fr_ik
     _Fr_Ik = params_dyn.Fr_Ik
@@ -3171,6 +3183,9 @@ def compute_froude_numbers(params_dyn, indexers):
     # Compute Froude numbers for superlink ends
     _Fr_uk[:] = _u_uk * np.sqrt(_B_uk) / np.sqrt(9.81 * _A_uk)
     _Fr_dk[:] = _u_dk * np.sqrt(_B_dk) / np.sqrt(9.81 * _A_dk)
+    # TODO: Try setting Fr to 1 or -1 if there is a waterfall
+    _Fr_uk[H_j[_J_uk] <= _z_inv_uk] = -1.
+    _Fr_dk[_z_inv_dk >= H_j[_J_dk]] = 1.
 
 @njit
 def froude_weight(Fr):
@@ -3279,9 +3294,9 @@ def interpolate_velocities_at_junctions(states, params_stat, params_dyn, indexer
         Fr_I = _Fr_Ik[I]
         h_I = h_Ik[I]
         a = froude_weight(Fr_I)
-        if h_I <= 1e-5:
-            u_Ik[I] = 0.
-        elif _is_start[I]:
+        #if h_I <= 1e-5:
+        #    u_Ik[I] = 0.
+        if _is_start[I]:
             i = _forward_I_i[I]
             u_Ik[I] = a * u_uk[k] + (1 - a) * u_ik[i]
         elif _is_end[I]:

@@ -1373,10 +1373,12 @@ class vSuperLink(nSuperLink):
 
     def _compute_froude_numbers(self):
         # Import instance variables
+        state = self.state
+        params_stat = self.params_static
         params_dyn = self.params_dynamic
         indexers = self.indexers
         # Compute Froude number at junctions and links
-        compute_froude_numbers(params_dyn, indexers)
+        compute_froude_numbers(state, params_stat, params_dyn, indexers)
 
     def _interpolate_depths_at_links(self):
         # Import instance variables
