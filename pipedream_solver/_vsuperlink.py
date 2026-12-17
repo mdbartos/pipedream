@@ -3154,7 +3154,9 @@ def compute_froude_numbers(states, params_stat, params_dyn, indexers):
     params_dyn = params_dyn[0]
     indexers = indexers[0]
     H_j = states.H_j
+    h_Ik = states.h_Ik
     _z_inv_j = params_stat.z_inv_j
+    _z_inv_Ik = params_stat.z_inv_Ik
     _z_inv_uk = params_stat.z_inv_uk
     _z_inv_dk = params_stat.z_inv_dk
     _u_ik = params_dyn.u_ik
@@ -3171,6 +3173,8 @@ def compute_froude_numbers(states, params_stat, params_dyn, indexers):
     _A_Ik = params_dyn.A_Ik
     _J_uk = indexers.J_uk
     _J_dk = indexers.J_dk
+    _I_1k = indexers.I_1k
+    _I_Np1k = indexers.I_Np1k
     # Output variables
     _Fr_ik = params_dyn.Fr_ik
     _Fr_Ik = params_dyn.Fr_Ik
@@ -3183,9 +3187,12 @@ def compute_froude_numbers(states, params_stat, params_dyn, indexers):
     # Compute Froude numbers for superlink ends
     _Fr_uk[:] = _u_uk * np.sqrt(_B_uk) / np.sqrt(9.81 * _A_uk)
     _Fr_dk[:] = _u_dk * np.sqrt(_B_dk) / np.sqrt(9.81 * _A_dk)
-    # TODO: Try setting Fr to 1 or -1 if there is a waterfall
-    _Fr_uk[H_j[_J_uk] <= _z_inv_uk] = -1.
-    _Fr_dk[_z_inv_dk >= H_j[_J_dk]] = 1.
+    # Set to critical if overflow
+    _Fr_uk[H_j[_J_uk] < _z_inv_uk] = -1.
+    _Fr_dk[_z_inv_dk > H_j[_J_dk]] = 1.
+    # TODO: Not sure about indexing of junction depth here
+    _Fr_uk[_z_inv_j[_J_uk] > h_Ik[_I_1k] + _z_inv_Ik[_I_1k]] = 1.
+    _Fr_dk[h_Ik[_I_Np1k] + _z_inv_Ik[_I_Np1k] < _z_inv_j[_J_dk]] = -1.
 
 @njit
 def froude_weight(Fr):
