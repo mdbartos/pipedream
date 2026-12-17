@@ -251,6 +251,19 @@ class SuperLink():
     end_method: str
         (Deprecated)
 
+    end_loss_smoothing: float
+        Time scale (s) over which the flow used in each superlink's end-loss
+        term (the Zahner boundary condition, C |Q| / (2 g A^2)) is smoothed.
+        0 (the default) uses the flow from the previous step, as before.
+        That term takes Q from the step before, so where a superlink end runs
+        part full (small A) it can feed back on itself and flip between a large
+        and a small flow every step for as long as the end stays part full. A
+        positive value smooths |Q| exponentially, Q_s += ts (|Q| - Q_s) with
+        ts = dt / max(dt, end_loss_smoothing), the same smoothing ANUGA's
+        culvert operators apply to their discharge. The loss coefficient is
+        applied unchanged, and in steady flow Q_s = |Q|, so a steady solution is
+        exactly the unsmoothed one. 0.1 s stops the flip in the cases tested.
+
     Methods:
     -----------
     step : Advance model to next time step, computing hydraulic states
@@ -286,7 +299,7 @@ class SuperLink():
                  inertial_damping=False, bc_method='z',
                  exit_hydraulics=False, auto_permute=False,
                  end_length=None, end_method='b', internal_links=4,
-                 mobile_elements=False):
+                 mobile_elements=False, end_loss_smoothing=0.0):
         # Copy input tables to prevent modification
         superjunctions = copy.deepcopy(superjunctions)
         superlinks = copy.deepcopy(superlinks)
@@ -379,6 +392,8 @@ class SuperLink():
         self._z_inv_dk = self._z_inv_j[self._J_dk] + out_offset
         # If internal links and junctions are not provided, create them
         self.mobile_elements = mobile_elements
+        self.end_loss_smoothing = float(end_loss_smoothing)
+        self._end_loss_state = {}
         if (links is None) or (junctions is None):
             generate_elems = True
             self._configure_internals_variable(internal_links=internal_links,
@@ -2301,6 +2316,30 @@ class SuperLink():
         self._Y_Ik = _Y_Ik
         self._Z_Ik = _Z_Ik
 
+    def end_loss_flow(self, end, Q, dt):
+        """
+        Flow magnitude used in the end-loss term at one end ('uk' or 'dk') of every
+        superlink: |Q|, smoothed over end_loss_smoothing seconds when that is above 0.
+        Repeated calls within one time step (solver iterations) all start from the
+        value at the start of the step, so iterating does not compound the smoothing.
+        """
+        Q = np.abs(np.asarray(Q, dtype=np.float64))
+        T = self.end_loss_smoothing
+        if not T > 0:
+            return Q
+        t = self.t
+        prev = self._end_loss_state.get(end)
+        if prev is None or prev[1].shape != Q.shape or t < prev[0]:
+            self._end_loss_state[end] = (t, Q.copy(), Q.copy())
+            return Q
+        t0, base, cur = prev
+        if t != t0:
+            base = cur
+        ts = dt / max(dt, T) if dt > 0 else 0.0
+        cur = base + ts * (Q - base)
+        self._end_loss_state[end] = (t, base, cur)
+        return cur
+
     def superlink_upstream_head_coefficients(self):
         """
         Compute upstream head coefficients for superlinks: kappa_uk, lambda_uk, and mu_uk.
@@ -2324,7 +2363,7 @@ class SuperLink():
         _Q_uk_t = self._Q_uk
         if _bc_method == 'z':
             # Compute superlink upstream coefficients (Zahner)
-            _gamma_uk = self.gamma_uk(_Q_uk_t, _C_uk, _A_uk)
+            _gamma_uk = self.gamma_uk(self.end_loss_flow('uk', _Q_uk_t, self._dt), _C_uk, _A_uk)
             self._kappa_uk = _gamma_uk
             self._lambda_uk = 1
             self._mu_uk = - _z_inv_uk
@@ -2368,7 +2407,7 @@ class SuperLink():
         _Q_dk_t = self._Q_dk
         if _bc_method == 'z':
             # Compute superlink downstream coefficients (Zahner)
-            _gamma_dk = self.gamma_dk(_Q_dk_t, _C_dk, _A_dk)
+            _gamma_dk = self.gamma_dk(self.end_loss_flow('dk', _Q_dk_t, self._dt), _C_dk, _A_dk)
             self._kappa_dk = _gamma_dk
             self._lambda_dk = 1
             self._mu_dk = - _z_inv_dk
