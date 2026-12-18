@@ -1,4 +1,6 @@
+import sys
 import copy
+import logging
 import numpy as np
 #from pipedream_solver._vsuperlink import numba_compute_functional_storage_volumes, numba_compute_tabular_storage_volumes, numba_add_at
 from pipedream_solver._vsuperlink import compute_step_ratio
@@ -8,6 +10,13 @@ from time import perf_counter
 
 from numba import njit, prange
 from numba.types import float64, int64, uint32, uint16, uint8, boolean, UniTuple, Tuple, List, DictType, void
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="[%(levelname)s]: %(message)s",
+)
+console = logging.StreamHandler()
+console.setLevel(logging.WARNING)
 
 class PerformanceTracker(BaseCallback):
     def __init__(self, model):
@@ -72,6 +81,10 @@ class ErrorTracker(BaseCallback):
                                       ], align=False)
         self.errors = np.zeros(1, dtype=self.error_struct)
         self.active = True
+        self.logger = logging.getLogger('error_tracker')
+        self.logger.setLevel(logging.WARNING)
+        self.logger.addHandler(console)
+        self.logger.propagate = False
 
     def _numba_compute_error(self, *args, **kwargs):
         # Sign convention: coefficient on state variable associated with equation should be positive
@@ -137,6 +150,11 @@ class ConvergenceTracker(BaseCallback):
         self.grad = np.zeros(1, dtype=self.grad_struct)
         # TODO: Temporary
         assert self.grad.dtype.fields == model.state.dtype.fields
+        # Configure logging
+        self.logger = logging.getLogger('convergence_tracker')
+        self.logger.setLevel(logging.WARNING)
+        self.logger.addHandler(console)
+        self.logger.propagate = False
 
     def _compute_prior_guess(self):
         x_old = self.model.state.copy()
@@ -209,6 +227,8 @@ class ConvergenceTracker(BaseCallback):
             learning_rate = min(threshold / step_ratio, 1.)
         else:
             learning_rate = 1.
+        if learning_rate <= min_learning_rate:
+            self.logger.info(f'Required step size for positivity {learning_rate} less than minimum learning rate {min_learning_rate} (t={self.model.t}, iter={self.model.iter_elapsed})')
         learning_rate = max(min(learning_rate, max_learning_rate), min_learning_rate)
         return learning_rate
 
@@ -218,7 +238,7 @@ class ConvergenceTracker(BaseCallback):
         # Perform fixed-point iteration until convergence
         alpha = 1.
         line_search_iterations = self.line_search_iterations
-        iter_elapsed = 1
+        self.model.iter_elapsed = 1
         if (num_iter > 0):
             self.convergence_queue = []
             self.learning_queue = []
@@ -264,7 +284,7 @@ class ConvergenceTracker(BaseCallback):
                     else:
                         adjusted_learning_rate *= 0.5
                         if adjusted_learning_rate < self.min_learning_rate:
-                            # TODO: log a warning here...
+                            self.logger.info(f'Minimum Newton step size exceeded (t={self.model.t}, iter={self.model.iter_elapsed})')
                             break
                 self.convergence_metric = newton_decrement
                 self.success = self._convergence_met(self.convergence_metric, self.xtol)
@@ -272,15 +292,16 @@ class ConvergenceTracker(BaseCallback):
                 self.learning_queue.append(adjusted_learning_rate)
                 self.error_queue.append(err_norm_new)
                 self.decrement_queue.append(newton_decrement)
-                iter_elapsed += 1
+                self.model.iter_elapsed += 1
                 if self.success:
                     break
                 else:
-                    if iter_elapsed < num_iter:
+                    if self.model.iter_elapsed < num_iter:
                         self.model.t -= dt
                         continue
                     else:
+                        self.logger.warning(f'Failed to converge (t={self.model.t}, iter={self.model.iter_elapsed})')
                         break
-        self.model.iter_elapsed = iter_elapsed 
+        #self.model.iter_elapsed = iter_elapsed 
         # Enforce minimum depth
         self.model._set_positive_depths()

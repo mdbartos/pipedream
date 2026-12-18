@@ -1,4 +1,5 @@
 import copy
+import logging
 import numpy as np
 import pandas as pd
 import scipy.linalg
@@ -14,6 +15,9 @@ import pipedream_solver.storage
 from pipedream_solver.nsuperlink import nSuperLink
 from pipedream_solver._vsuperlink import *
 from pipedream_solver.vdiagnostics import ErrorTracker, ConvergenceTracker
+
+console = logging.StreamHandler()
+console.setLevel(logging.WARNING)
 
 class vSuperLink(nSuperLink):
     """
@@ -693,6 +697,11 @@ class vSuperLink(nSuperLink):
         #for indexer_name in self.indexers.dtype.names:
         #    setattr(self, f'_{indexer_name}', self.indexers[0][indexer_name])
         ###############
+        # Bind logging
+        self.logger = logging.getLogger('solver')
+        self.logger.setLevel(logging.WARNING)
+        self.logger.addHandler(console)
+        self.logger.propagate = False
         # Bind trackers
         self.convergence_tracker = ConvergenceTracker(self)
         self.bind_callback(self.convergence_tracker, 'convergence_tracker')
@@ -1823,8 +1832,12 @@ class vSuperLink(nSuperLink):
         H_j = state['H_j']
         h_Ik = state['h_Ik']
         z_inv_j = params_static['z_inv_j']
-        H_j[:] = np.maximum(H_j, z_inv_j + min_depth)
-        h_Ik[:] = np.maximum(h_Ik, min_depth)
+        min_depth_exceeded_j = H_j < z_inv_j + min_depth
+        min_depth_exceeded_Ik = h_Ik < min_depth
+        if min_depth_exceeded_j.any() or min_depth_exceeded_Ik.any():
+            self.logger.info(f'Minimum depth exceeded (t={self.t}, iter={self.iter_elapsed}).')
+            H_j[:] = np.maximum(H_j, z_inv_j + min_depth)
+            h_Ik[:] = np.maximum(h_Ik, min_depth)
 
     def spinup(self, n_steps=100, dt=10, Q_in=None, Q_0Ik=None, reset_counters=True, **kwargs):
         """
