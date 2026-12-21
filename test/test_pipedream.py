@@ -397,3 +397,61 @@ def test_npump():
             u_p = np.zeros(1)
         hydraulic_model.step(dt=dt, Q_in=Q_in, Q_0Ik=Q_0Ik, u_p=u_p)
 
+
+def _hillslope_run(n_steps=20, **kwargs):
+    model = nSuperLink(hillslope_superlinks, hillslope_superjunctions,
+                       internal_links=4, **kwargs)
+    Q_in = 1e-2 * np.asarray([1., 0.])
+    Q_0Ik = 1e-3 * np.ones(model.NIk)
+    for _ in range(n_steps):
+        model.step(dt=10, Q_in=Q_in, Q_0Ik=Q_0Ik)
+    return model
+
+def test_end_loss_smoothing_on_by_default():
+    # on by default at 0.1 s: the default run is the explicit 0.1 s run
+    default = _hillslope_run()
+    explicit = _hillslope_run(end_loss_smoothing=0.1)
+    assert default.end_loss_smoothing == 0.1
+    for name in ('H_j', 'Q_ik', 'Q_uk', 'Q_dk', 'h_Ik'):
+        assert np.array_equal(getattr(default, name), getattr(explicit, name)), name
+
+def test_end_loss_smoothing_zero_is_unsmoothed():
+    # 0 switches it off: |Q| as it stands, whatever came before
+    off = _hillslope_run(end_loss_smoothing=0.0)
+    assert off.end_loss_smoothing == 0.0
+    off.t = 5.0
+    assert np.array_equal(off.end_loss_flow('uk', np.array([-2., 3.]), 1.0), [2., 3.])
+    off.t = 6.0
+    assert np.array_equal(off.end_loss_flow('uk', np.array([0.5, 0.1]), 1.0), [0.5, 0.1])
+
+def test_end_loss_smoothing_exponential():
+    model = nSuperLink(hillslope_superlinks, hillslope_superjunctions,
+                       internal_links=4, end_loss_smoothing=0.1)
+    model._end_loss_state = {}
+    model.t = 0.0
+    # first call: |Q| as it stands
+    assert np.allclose(model.end_loss_flow('dk', np.array([-3.0]), 0.01), [3.0])
+    # next step: Q_s += ts (|Q| - Q_s), ts = dt / max(dt, T) = 0.01 / 0.1
+    model.t = 0.01
+    q1 = model.end_loss_flow('dk', np.array([0.2]), 0.01)
+    assert np.allclose(q1, [3.0 + 0.1 * (0.2 - 3.0)])
+    # a second solver iteration within the same step starts from the same base
+    assert np.allclose(model.end_loss_flow('dk', np.array([0.2]), 0.01), q1)
+    # a step longer than the time scale takes |Q| as it stands
+    model.t = 0.02
+    assert np.allclose(model.end_loss_flow('dk', np.array([0.5]), 1.0), [0.5])
+    # the ends are smoothed separately
+    model.t = 0.03
+    assert np.allclose(model.end_loss_flow('uk', np.array([7.0]), 0.01), [7.0])
+    # steady flow is not changed
+    for k in range(4, 200):
+        model.t = 0.01 * k
+        q = model.end_loss_flow('dk', np.array([1.25]), 0.01)
+    assert np.allclose(q, [1.25], rtol=1e-6)
+    # a reset clock (t going back) starts again from |Q|
+    model.t = 0.0
+    assert np.allclose(model.end_loss_flow('dk', np.array([9.0]), 0.01), [9.0])
+
+def test_end_loss_smoothing_runs():
+    model = _hillslope_run(end_loss_smoothing=0.1)
+    assert np.all(np.isfinite(model.H_j)) and np.all(np.isfinite(model.Q_ik))

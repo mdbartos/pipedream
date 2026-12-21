@@ -288,13 +288,15 @@ class nSuperLink(SuperLink):
                  dt=60, sparse=False, min_depth=1e-5, method='b',
                  inertial_damping=False, bc_method='z',
                  exit_hydraulics=False, auto_permute=False,
-                 end_length=None, end_method='b', internal_links=4, mobile_elements=False):
+                 end_length=None, end_method='b', internal_links=4, mobile_elements=False,
+                 end_loss_smoothing=0.1):
         super().__init__(superlinks, superjunctions,
                          links, junctions, transects, storages,
                          orifices, weirs, pumps, dt, sparse,
                          min_depth, method, inertial_damping,
                          bc_method, exit_hydraulics, auto_permute,
-                         end_length, end_method, internal_links, mobile_elements)
+                         end_length, end_method, internal_links, mobile_elements,
+                         end_loss_smoothing)
 
     def configure_hydraulic_geometry(self):
         """
@@ -888,7 +890,7 @@ class nSuperLink(SuperLink):
         _theta_uk[upstream_depth_above_invert] = 1.
         if _bc_method == 'z':
             # Compute superlink upstream coefficients (Zahner)
-            _gamma_uk = gamma_uk(_Q_uk_next, _C_uk, _A_uk, g)
+            _gamma_uk = gamma_uk(self.end_loss_flow('uk', _Q_uk_next, _dt), _C_uk, _A_uk, g)
             self._kappa_uk = _gamma_uk
             self._lambda_uk = _theta_uk
             self._mu_uk = - _theta_uk * _z_inv_uk
@@ -942,7 +944,7 @@ class nSuperLink(SuperLink):
         _theta_dk[downstream_depth_above_invert] = 1.
         if _bc_method == 'z':
             # Compute superlink downstream coefficients (Zahner)
-            _gamma_dk = gamma_dk(_Q_dk_next, _C_dk, _A_dk, g)
+            _gamma_dk = gamma_dk(self.end_loss_flow('dk', _Q_dk_next, _dt), _C_dk, _A_dk, g)
             self._kappa_dk = _gamma_dk
             self._lambda_dk = _theta_dk
             self._mu_dk = - _theta_dk * _z_inv_dk
