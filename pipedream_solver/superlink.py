@@ -251,6 +251,22 @@ class SuperLink():
     end_method: str
         (Deprecated)
 
+    conserve_mass: bool
+        If True, after the internal depths and flows of each superlink are
+        solved (whatever `method`), correct them so the superlink conserves
+        water exactly. The internal solvers take the depths inside a superlink
+        from the recurrence relations and the flows between them from momentum,
+        and nothing ties those depths to the flows that entered and left the
+        superlink, so a step can make or lose water: an empty superlink filling,
+        or water climbing a steep one ('b' leaves continuity at the first
+        internal junction unmet; 'lsq' lifts negative depths to min_depth).
+        The internal depths are corrected so that the superlink's storage
+        change, sum(E_Ik h_Ik - D_Ik), equals Q_uk - Q_dk (water taken back only
+        from junctions above min_depth, added in proportion to storage, no depth
+        lowered below min_depth), and each internal flow is then taken from its
+        junction's continuity. The end depths are not changed. Works best with
+        method='nnls'. Default False (unchanged behaviour).
+
     Methods:
     -----------
     step : Advance model to next time step, computing hydraulic states
@@ -286,7 +302,7 @@ class SuperLink():
                  inertial_damping=False, bc_method='z',
                  exit_hydraulics=False, auto_permute=False,
                  end_length=None, end_method='b', internal_links=4,
-                 mobile_elements=False):
+                 mobile_elements=False, conserve_mass=False):
         # Copy input tables to prevent modification
         superjunctions = copy.deepcopy(superjunctions)
         superlinks = copy.deepcopy(superlinks)
@@ -379,6 +395,7 @@ class SuperLink():
         self._z_inv_dk = self._z_inv_j[self._J_dk] + out_offset
         # If internal links and junctions are not provided, create them
         self.mobile_elements = mobile_elements
+        self.conserve_mass = bool(conserve_mass)
         if (links is None) or (junctions is None):
             generate_elems = True
             self._configure_internals_variable(internal_links=internal_links,
@@ -3412,6 +3429,51 @@ class SuperLink():
         t_2 = W_Im1k * h_1k
         return t_0 + t_1 + t_2
 
+    def conserve_internals(self):
+        """
+        Correct each superlink's internal depths and flows so that it conserves
+        water exactly (see `conserve_mass`).
+        """
+        _E_Ik = self._E_Ik
+        _D_Ik = self._D_Ik
+        _h_Ik = self._h_Ik
+        _Q_ik = self._Q_ik
+        _Q_uk = self._Q_uk
+        _Q_dk = self._Q_dk
+        min_depth = self.min_depth
+        for k in range(self.NK):
+            n = int(self.nk[k])
+            I_1 = int(self._I_1k[k])
+            i_1 = int(self._i_1k[k])
+            I = np.arange(I_1, I_1 + n + 1)
+            inner = I[1:-1]
+            # No depth goes below min_depth, or below where the solve left it
+            floor = np.minimum(_h_Ik[inner], min_depth)
+            # Water made by this step: storage change minus net end inflow
+            for _ in range(3):
+                excess = (np.sum(_E_Ik[I] * _h_Ik[I] - _D_Ik[I])
+                          - (_Q_uk[k] - _Q_dk[k]))
+                if (inner.size == 0) or (abs(excess) < 1e-15):
+                    break
+                if excess > 0:
+                    # Take it back only from junctions that hold some
+                    w = _E_Ik[inner] * np.maximum(_h_Ik[inner] - floor, 0.)
+                else:
+                    w = _E_Ik[inner].copy()
+                if w.sum() <= 0:
+                    break
+                _h_Ik[inner] = np.maximum(_h_Ik[inner]
+                                          - excess * (w / w.sum()) / _E_Ik[inner],
+                                          floor)
+            # Internal flows from each junction's continuity
+            r = _E_Ik[I] * _h_Ik[I] - _D_Ik[I]
+            q = _Q_uk[k]
+            for j in range(n):
+                q = q - r[j]
+                _Q_ik[i_1 + j] = q
+        self._h_Ik = _h_Ik
+        self._Q_ik = _Q_ik
+
     def solve_internals_nnls(self):
         NK = self.NK
         nk = self.nk
@@ -4079,6 +4141,8 @@ class SuperLink():
             self.solve_internals_nnls()
         elif _method == 'lsq':
             self.solve_internals_lsq()
+        if self.conserve_mass:
+            self.conserve_internals()
         self.iter_count += 1
         self.t += dt
 

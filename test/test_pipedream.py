@@ -397,3 +397,47 @@ def test_npump():
             u_p = np.zeros(1)
         hydraulic_model.step(dt=dt, Q_in=Q_in, Q_0Ik=Q_0Ik, u_p=u_p)
 
+
+
+def _superlink_imbalance(model, k):
+    # Storage change of superlink k this step minus its net end inflow
+    n = int(model.nk[k])
+    I = np.arange(model._I_1k[k], model._I_1k[k] + n + 1)
+    r = model._E_Ik[I] * model.h_Ik[I] - model._D_Ik[I]
+    return r, r.sum() - (model.Q_uk[k] - model.Q_dk[k])
+
+def test_conserve_mass():
+    # With conserve_mass, each superlink's storage change equals its end flows
+    # every step, every internal junction is continuous with its flows, and no
+    # depth is lowered below min_depth
+    model = nSuperLink(hillslope_superlinks, hillslope_superjunctions,
+                       internal_links=internal_links, method='nnls',
+                       conserve_mass=True)
+    Q_in = np.zeros(model.M)
+    Q_in[0] = 1e-2
+    for _ in range(200):
+        model.step(Q_in=Q_in, dt=1.0)
+        for k in range(model.NK):
+            r, excess = _superlink_imbalance(model, k)
+            assert abs(excess) < 1e-12
+            i = np.arange(model._i_1k[k], model._i_1k[k] + model.nk[k])
+            assert np.allclose(r[1:-1], model.Q_ik[i[:-1]] - model.Q_ik[i[1:]], atol=1e-12)
+
+def test_conserve_internals_corrects_made_water():
+    # Water made or lost inside a superlink by its internal solve is put right
+    model = nSuperLink(hillslope_superlinks, hillslope_superjunctions,
+                       internal_links=internal_links, method='nnls')
+    Q_in = np.zeros(model.M)
+    Q_in[0] = 1e-2
+    for _ in range(50):
+        model.step(Q_in=Q_in, dt=1.0)
+    n = int(model.nk[0])
+    inner = np.arange(model._I_1k[0] + 1, model._I_1k[0] + n)
+    for dh in (1e-3, -1e-4):
+        h = model._h_Ik.copy()
+        model._h_Ik[inner] += dh
+        assert abs(_superlink_imbalance(model, 0)[1]) > 1e-6
+        model.conserve_internals()
+        assert abs(_superlink_imbalance(model, 0)[1]) < 1e-12
+        assert (model._h_Ik[inner] >= np.minimum(h[inner] + dh, model.min_depth) - 1e-15).all()
+        model._h_Ik[:] = h
