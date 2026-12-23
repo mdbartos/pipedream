@@ -12,14 +12,16 @@ from numba.types import float64, int64, uint32, uint16, uint8, boolean, UniTuple
 import pipedream_solver.geometry
 import pipedream_solver.ngeometry
 import pipedream_solver.storage
-from pipedream_solver.nsuperlink import nSuperLink
+import pipedream_solver.visualization
+from pipedream_solver.callbacks import BaseCallback
+#from pipedream_solver.nsuperlink import nSuperLink
 from pipedream_solver._vsuperlink import *
-from pipedream_solver.vdiagnostics import ErrorTracker, ConvergenceTracker
+from pipedream_solver.vdiagnostics import ErrorTracker, ConvergenceTracker, VolumeTracker
 
 console = logging.StreamHandler()
 console.setLevel(logging.WARNING)
 
-class vSuperLink(nSuperLink):
+class vSuperLink():
     """
     Numba implementation of SUPERLINK hydraulic solver, as described in:
 
@@ -380,7 +382,7 @@ class vSuperLink(nSuperLink):
                                       ('g6_ik', np.float64, (self.Nik,)),
                                       ('g7_ik', np.float64, (self.Nik,)),
                                       ('geom_codes', np.int64, (self.Nik,)),    # <- End with ik
-                                      ('is_irregular', np.float64, (self.Nik,)),    # <- End with ik / this should be bool
+                                      ('is_irregular', np.uint8, (self.Nik,)),    # <- End with ik / this should be bool
                                       ('dx_ik', np.float64, (self.Nik,)),
                                       ('n_ik', np.float64, (self.Nik,)),
                                       ('Sf_method_ik', np.int64, (self.Nik,)),
@@ -388,7 +390,6 @@ class vSuperLink(nSuperLink):
                                       ('ctrl', np.float64, (self.Nik,)),       # Should thus be bool?
                                       ('A_c_ik', np.float64, (self.Nik,)),
                                       ('C_ik', np.float64, (self.Nik,)),
-                                      ('sigma_ik', np.float64, (self.Nik,)),
                                       ('A_ik_min', np.float64, (self.Nik,)),    # <- End with ik
                                       # Static link upstream end parameters
                                       ('z_inv_uk', np.float64, (self.NK,)),
@@ -457,6 +458,7 @@ class vSuperLink(nSuperLink):
                                       ('A_sj', np.float64, (self.M,)),  # Naming convention
                                       ('V_sj', np.float64, (self.M,)),  # Naming convention
                                       ('Q_bc', np.float64, (self.M,)),  # Naming convention
+                                      ('u_j', np.float64, (self.M,)),
                                       # Dynamic link parameters
                                       ('u_ik', np.float64, (self.Nik,)),
                                       ('u_Im1k', np.float64, (self.Nik,)), # Delete?
@@ -477,6 +479,7 @@ class vSuperLink(nSuperLink):
                                       ('B_dik', np.float64, (self.Nik,)),
                                       ('V_dik', np.float64, (self.Nik,)),
                                       ('Fr_ik', np.float64, (self.Nik,)),
+                                      ('sigma_ik', np.float64, (self.Nik,)),
                                       # Dynamic link upstream end parameters
                                       ('theta_uk', np.float64, (self.NK,)),
                                       ('u_uk', np.float64, (self.NK,)),
@@ -497,6 +500,7 @@ class vSuperLink(nSuperLink):
                                       ('B_duk', np.float64, (self.NK,)),
                                       ('V_duk', np.float64, (self.NK,)),
                                       ('Fr_uk', np.float64, (self.NK,)),
+                                      ('sigma_uk', np.float64, (self.NK,)),
                                       # Dynamic link downstream end parameters
                                       ('theta_dk', np.float64, (self.NK,)),
                                       ('u_dk', np.float64, (self.NK,)),
@@ -517,6 +521,7 @@ class vSuperLink(nSuperLink):
                                       ('B_ddk', np.float64, (self.NK,)),
                                       ('V_ddk', np.float64, (self.NK,)),
                                       ('Fr_dk', np.float64, (self.NK,)),
+                                      ('sigma_dk', np.float64, (self.NK,)),
                                       # Dynamic junction parameters
                                       ('u_Ik', np.float64, (self.NIk,)),
                                       ('A_Ik', np.float64, (self.NIk,)),
@@ -659,6 +664,17 @@ class vSuperLink(nSuperLink):
         self.coefficients = np.zeros(1, dtype=self.coeff_struct)
         self.inputs = np.zeros(1, dtype=self.inputs_struct)
         self.matrices = np.zeros(1, dtype=self.matrix_struct)
+        # Set instance attributes
+        for state_name in self.state.dtype.names:
+            setattr(self, state_name, self.state[0][state_name])
+        for input_name in self.inputs.dtype.names:
+            setattr(self, f'{input_name}', self.inputs[0][input_name])
+        for sparam_name in self.params_static.dtype.names:
+            setattr(self, f'_{sparam_name}', self.params_static[0][sparam_name])
+        for dparam_name in self.params_dynamic.dtype.names:
+            setattr(self, f'_{dparam_name}', self.params_dynamic[0][dparam_name])
+        for indexer_name in self.indexers.dtype.names:
+            setattr(self, f'_{indexer_name}', self.indexers[0][indexer_name])
         # Populate structs
         self._set_indexers()
         self._set_static_params()
@@ -666,10 +682,11 @@ class vSuperLink(nSuperLink):
         self._configure_storages()
         self._configure_hydraulic_geometry()
         self._min_hydraulic_geometry()
+        #################
         # TODO: Temporary
         #################
         self.state_prev = self.state.copy()
-        self.inputs[0]['bc'] = self.superjunctions['bc'].astype(np.uint8)
+        self.inputs[0]['bc'][:] = self.superjunctions['bc'].astype(np.uint8)
         self.permutations = np.arange(self.M)
         self._map_x_j = self.superjunctions['map_x'].values.astype(np.float64)
         self._map_y_j = self.superjunctions['map_y'].values.astype(np.float64)
@@ -685,17 +702,10 @@ class vSuperLink(nSuperLink):
         self._x_Ik = np.zeros(self.NIk, dtype=np.float64)
         self._x_Ik[~self.indexers[0]['is_start'].astype(np.bool_)] = self.links.groupby('k')['dx'].cumsum().values + self.params_static[0]['dx_uk'][self.indexers[0]['ki']]
         self._x_Ik[self.indexers[0]['is_start'].astype(np.bool_)] = self.params_static[0]['dx_uk']
-        # Set instance attributes
-        for state_name in self.state.dtype.names:
-            setattr(self, state_name, self.state[0][state_name])
-        #for input_name in self.inputs.dtype.names:
-        #    setattr(self, f'_{input_name}', self.inputs[0][input_name])
-        #for sparam_name in self.params_static.dtype.names:
-        #    setattr(self, f'_{sparam_name}', self.params_static[0][sparam_name])
-        #for dparam_name in self.params_dynamic.dtype.names:
-        #    setattr(self, f'_{dparam_name}', self.params_dynamic[0][dparam_name])
-        #for indexer_name in self.indexers.dtype.names:
-        #    setattr(self, f'_{indexer_name}', self.indexers[0][indexer_name])
+        self._dx_k = np.zeros(self.NK, dtype=np.float64)
+        np.add.at(self._dx_k, self.indexers[0]['ki'], self.params_static[0]['dx_ik'])
+        self._dx_k += self._dx_uk
+        self._dx_k += self._dx_dk
         ###############
         # Bind logging
         self.logger = logging.getLogger('solver')
@@ -705,12 +715,26 @@ class vSuperLink(nSuperLink):
         # Bind trackers
         self.convergence_tracker = ConvergenceTracker(self)
         self.bind_callback(self.convergence_tracker, 'convergence_tracker')
+        self.volume_tracker = VolumeTracker(self)
+        self.bind_callback(self.volume_tracker, 'volume_tracker')
         self.error_tracker = ErrorTracker(self)
         self.bind_callback(self.error_tracker, 'error_tracker')
         self.step(dt=1e-6)
         # Reset iteration counter
         self.iter_count = 0
         self.t = 0
+
+    @property
+    def states(self):
+        # TODO: Remove this attribute
+        return {name: self.state[0][name] for name in self.state.dtype.names} 
+
+    def bind_callback(self, callback, key):
+        assert isinstance(callback, BaseCallback)
+        self.callbacks[key] = callback
+
+    def unbind_callback(self, key):
+        return self.callbacks.pop(key)
 
     def _set_defaults(self):
         superjunctions = self.superjunctions
@@ -1051,7 +1075,6 @@ class vSuperLink(nSuperLink):
             params_static['ctrl'][:] = links['ctrl'].values.astype(np.uint8)
             params_static['A_c_ik'][:] = links['A_c'].values.astype(np.float64)
             params_static['C_ik'][:] = links['C'].values.astype(np.float64)
-            params_static['sigma_ik'][:] = 1.
             params_static['A_ik_min'][:] = 0.
         # Static link upstream end parameters
         if superlinks is not None:
@@ -1383,11 +1406,15 @@ class vSuperLink(nSuperLink):
     def _compute_froude_numbers(self):
         # Import instance variables
         state = self.state
+        inputs = self.inputs
         params_stat = self.params_static
         params_dyn = self.params_dynamic
         indexers = self.indexers
+        # TODO: Remove
+        bc = inputs[0]['bc'].astype(np.bool_)
         # Compute Froude number at junctions and links
-        compute_froude_numbers(state, params_stat, params_dyn, indexers)
+        compute_froude_numbers(state, inputs, params_stat, params_dyn, indexers, bc)
+        compute_inertial_damping(params_dyn)
 
     def _interpolate_depths_at_links(self):
         # Import instance variables
@@ -1445,7 +1472,7 @@ class vSuperLink(nSuperLink):
         # Compute storage areas
         compute_storage_volumes(state, params_static, params_dynamic, indexers, 
                                 _functional, _tabular, min_depth)
-        compute_link_storage_volumes(params_static, params_dynamic)
+        #compute_link_storage_volumes(params_static, params_dynamic)
         # TODO: Temporary to maintain compatibility
         #return _V_sj
 
@@ -1746,53 +1773,6 @@ class vSuperLink(nSuperLink):
         # Compute boundary flows
         compute_boundary_flows(state, state_prev, inputs, params_dynamic, indexers, bc, dt)
 
-    def _setup_step(self):
-        self._compute_boundary_indicator_variables()
-        self._interpolate_depths_at_links()
-        self._link_hydraulic_geometry()
-        self._boundary_hydraulic_geometry()
-        if self.orifices is not None:
-            self._orifice_hydraulic_geometry()
-        self._interpolate_junction_geometries()
-        self._compute_storage_areas()
-        self._compute_storage_volumes()
-        self._link_velocities()
-        self._interpolate_velocities_at_junctions()
-        self._compute_froude_numbers()
-        self._link_coeffs()
-        self._node_coeffs()
-        self._forward_recurrence()
-        self._backward_recurrence()
-        self._superlink_boundary_depth_coefficients()
-        self._superlink_boundary_flow_coefficients()
-        if self.orifices is not None:
-            self._orifice_flow_coefficients()
-        if self.weirs is not None:
-            self._weir_flow_coefficients()
-        if self.pumps is not None:
-            self._pump_flow_coefficients()
-        self._sparse_matrix_equations()
-
-    def _solve_step(self):
-        dt = self._dt
-        #if banded:
-        #    self.solve_banded_matrix(implicit=implicit)
-        #else:
-        #    self.solve_sparse_matrix(implicit=implicit)
-        self._solve_sparse_matrix()
-        self._solve_superlink_boundary_flows()
-        if self.orifices is not None:
-            self._solve_orifice_flows()
-        if self.weirs is not None:
-            self._solve_weir_flows()
-        if self.pumps is not None:
-            self._solve_pump_flows()
-        self._solve_superlink_boundary_depths()
-        self._solve_superlink_internals()
-        self._compute_boundary_flows()
-        self.iter_count += 1
-        self.t += dt
-
     def save_state(self):
         """
         Save current model state
@@ -1839,6 +1819,49 @@ class vSuperLink(nSuperLink):
             H_j[:] = np.maximum(H_j, z_inv_j + min_depth)
             h_Ik[:] = np.maximum(h_Ik, min_depth)
 
+    def plot_profile(self, js, ax=None, width=1, superlink_kwargs={},
+                     superjunction_kwargs={}):
+        return (pipedream_solver
+                .visualization
+                .plot_profile(self, js=js, ax=ax, width=width,
+                              superlink_kwargs=superlink_kwargs,
+                              superjunction_kwargs=superjunction_kwargs))
+
+    def plot_network_2d(self, ax=None, superjunction_kwargs={}, junction_kwargs={},
+                    link_kwargs={}, orifice_kwargs={}, weir_kwargs={}, pump_kwargs={}):
+        return (pipedream_solver
+                .visualization
+                .plot_network_2d(self, ax=ax,
+                                 superjunction_kwargs=superjunction_kwargs,
+                                 junction_kwargs=junction_kwargs,
+                                 link_kwargs=link_kwargs,
+                                 orifice_kwargs=orifice_kwargs,
+                                 weir_kwargs=weir_kwargs,
+                                 pump_kwargs=pump_kwargs))
+
+    def plot_network_3d(self, ax=None, superjunction_signal=None, junction_signal=None,
+                        superjunction_stems=True, junction_stems=True,
+                        border=True, fill=True, base_line_kwargs={}, superjunction_stem_kwargs={},
+                        junction_stem_kwargs={}, border_kwargs={}, fill_kwargs={},
+                        orifice_kwargs={}, weir_kwargs={}, pump_kwargs={}):
+        return (pipedream_solver
+                .visualization
+                .plot_network_3d(self, ax=ax,
+                                 superjunction_signal=superjunction_signal,
+                                 junction_signal=junction_signal,
+                                 superjunction_stems=superjunction_stems,
+                                 junction_stems=junction_stems,
+                                 border=border,
+                                 fill=fill,
+                                 base_line_kwargs=base_line_kwargs,
+                                 superjunction_stem_kwargs=superjunction_stem_kwargs,
+                                 junction_stem_kwargs=junction_stem_kwargs,
+                                 border_kwargs=border_kwargs,
+                                 fill_kwargs=fill_kwargs,
+                                 orifice_kwargs=orifice_kwargs,
+                                 weir_kwargs=weir_kwargs,
+                                 pump_kwargs=pump_kwargs))
+
     def spinup(self, n_steps=100, dt=10, Q_in=None, Q_0Ik=None, reset_counters=True, **kwargs):
         """
         Spin up solver for a given number of steps to avoid running a completely dry model.
@@ -1853,9 +1876,52 @@ class vSuperLink(nSuperLink):
             self.t = 0.
             self.iter_count = 0
 
-    @property
-    def states(self):
-        return {name: self.state[0][name] for name in self.state.dtype.names} 
+    def _setup_step(self):
+        self._compute_boundary_indicator_variables()
+        self._interpolate_depths_at_links()
+        self._link_hydraulic_geometry()
+        self._boundary_hydraulic_geometry()
+        if self.orifices is not None:
+            self._orifice_hydraulic_geometry()
+        self._interpolate_junction_geometries()
+        self._compute_storage_areas()
+        self._compute_storage_volumes()
+        self._link_velocities()
+        self._interpolate_velocities_at_junctions()
+        self._compute_froude_numbers()
+        self._link_coeffs()
+        self._node_coeffs()
+        self._forward_recurrence()
+        self._backward_recurrence()
+        self._superlink_boundary_depth_coefficients()
+        self._superlink_boundary_flow_coefficients()
+        if self.orifices is not None:
+            self._orifice_flow_coefficients()
+        if self.weirs is not None:
+            self._weir_flow_coefficients()
+        if self.pumps is not None:
+            self._pump_flow_coefficients()
+        self._sparse_matrix_equations()
+
+    def _solve_step(self):
+        dt = self._dt
+        #if banded:
+        #    self.solve_banded_matrix(implicit=implicit)
+        #else:
+        #    self.solve_sparse_matrix(implicit=implicit)
+        self._solve_sparse_matrix()
+        self._solve_superlink_boundary_flows()
+        if self.orifices is not None:
+            self._solve_orifice_flows()
+        if self.weirs is not None:
+            self._solve_weir_flows()
+        if self.pumps is not None:
+            self._solve_pump_flows()
+        self._solve_superlink_boundary_depths()
+        self._solve_superlink_internals()
+        self._compute_boundary_flows()
+        self.iter_count += 1
+        self.t += dt
 
     def step(self, H_bc=None, Q_in=None, Q_0Ik=None, u_o=None, u_w=None, u_p=None, dt=None,
              num_iter=1, banded=False):

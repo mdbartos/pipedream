@@ -55,12 +55,118 @@ class CFLTracker(BaseCallback):
         _u_ik = model.params_dynamic[0]['u_ik']
         _u_uk = model.params_dynamic[0]['u_uk']
         _u_dk = model.params_dynamic[0]['u_dk']
-        dt_ik = np.abs(safety_factor * _dx_ik / _u_ik).min()
-        dt_uk = np.abs(safety_factor * _dx_uk / _u_uk).min()
-        dt_dk = np.abs(safety_factor * _dx_dk / _u_dk).min()
+        _B_ik = model.params_dynamic[0]['B_ik']
+        _A_ik = model.params_dynamic[0]['A_ik']
+        _B_uk = model.params_dynamic[0]['B_uk']
+        _A_uk = model.params_dynamic[0]['A_uk']
+        _B_dk = model.params_dynamic[0]['B_dk']
+        _A_dk = model.params_dynamic[0]['A_dk']
+        _c_ik = np.sqrt(9.81 * _A_ik) / np.sqrt(_B_ik)
+        _c_uk = np.sqrt(9.81 * _A_uk) / np.sqrt(_B_uk)
+        _c_dk = np.sqrt(9.81 * _A_dk) / np.sqrt(_B_dk)
+        dt_ik = np.abs(safety_factor * _dx_ik / (_u_ik + _c_ik)).min()
+        dt_uk = np.abs(safety_factor * _dx_uk /(_u_uk + _c_uk)).min()
+        dt_dk = np.abs(safety_factor * _dx_dk / (_u_dk + _c_dk)).min()
         dt = min(dt_ik, dt_uk, dt_dk)
         dt = min(max(dt, dt_min), dt_max)
         return dt
+
+class VolumeTracker(BaseCallback):
+    def __init__(self, model):
+        self.model = model
+        self.volume_j = np.zeros(model.M)
+        self.volume_Ik = np.zeros(model.NIk)
+        self.volume_ik = np.zeros(model.Nik)
+        self.volume_uk = np.zeros(model.NK)
+        self.volume_dk = np.zeros(model.NK)
+        self.volume_flux_j = np.zeros(model.M)
+        self.volume_flux_Ik = np.zeros(model.NIk)
+        self.cumulative_vol_flux_j = np.zeros(model.M)
+        self.cumulative_vol_flux_Ik = np.zeros(model.NIk)
+        self.set_init_volume()
+
+    @property
+    def init_volume(self):
+        result = (self.init_volume_j.sum() + self.init_volume_Ik.sum() + self.init_volume_ik.sum() 
+                  + self.init_volume_uk.sum() + self.init_volume_dk.sum())
+        return result
+
+    @property
+    def total_volume(self):
+        result = (self.volume_j.sum() + self.volume_Ik.sum() + self.volume_ik.sum() 
+                  + self.volume_uk.sum() + self.volume_dk.sum())
+        return result
+
+    @property
+    def total_volume_flux(self):
+        result = (self.volume_flux_j.sum() + self.volume_flux_Ik.sum())
+        return result
+
+    @property
+    def cumulative_volume_flux(self):
+        result = (self.cumulative_vol_flux_j.sum() + self.cumulative_vol_flux_Ik.sum())
+        return result
+
+    # TODO: Does this include contribution of attached superlinks?
+    def _volume_j(self, model):
+        model._compute_storage_volumes()
+        return model._V_sj.copy()
+
+    def _volume_uk(self, model):
+        V_uk = model._A_uk * model._dx_uk
+        return V_uk
+
+    def _volume_dk(self, model):
+        V_dk = model._A_dk * model._dx_dk
+        return V_dk
+
+    def _volume_Ik(self, model):
+        V_Ik = model._A_SIk * model.h_Ik
+        return V_Ik
+
+    def _volume_ik(self, model):
+        V_ik = model._A_ik * model._dx_ik
+        return V_ik
+
+    def _volume_flux_j(self, Q_in, Q_bc, dt):
+        V_in_exog_j = Q_in * dt
+        V_bc_j = Q_bc * dt
+        V_in_j = V_in_exog_j + V_bc_j
+        return V_in_j
+
+    def _volume_flux_Ik(self, Q_0Ik, dt):
+        V_in_Ik = Q_0Ik * dt
+        return V_in_Ik
+
+    def set_init_volume(self):
+        model = self.model
+        self.init_volume_j = self._volume_j(model)
+        self.init_volume_Ik = self._volume_Ik(model)
+        self.init_volume_ik = self._volume_ik(model)
+        self.init_volume_uk = self._volume_uk(model)
+        self.init_volume_dk = self._volume_dk(model)
+        self.cumulative_vol_flux_j[:] = 0.
+        self.cumulative_vol_flux_Ik[:] = 0.
+
+    def __on_step_start__(self, *args, **kwargs):
+        # TODO: Need a function to save and load volumes
+        self.total_volume_previous = self.total_volume
+
+    def __on_step_end__(self, *args, **kwargs):
+        model = self.model
+        dt = model._dt
+        Q_in = model.Q_in
+        Q_0Ik = model.Q_0Ik
+        Q_bc = model._Q_bc
+        self.volume_j = self._volume_j(model)
+        self.volume_Ik = self._volume_Ik(model)
+        self.volume_ik = self._volume_ik(model)
+        self.volume_uk = self._volume_uk(model)
+        self.volume_dk = self._volume_dk(model)
+        self.volume_flux_j = self._volume_flux_j(Q_in, Q_bc, dt)
+        self.volume_flux_Ik = self._volume_flux_Ik(Q_0Ik, dt)
+        self.cumulative_vol_flux_j += self.volume_flux_j
+        self.cumulative_vol_flux_Ik += self.volume_flux_Ik
 
 
 class ErrorTracker(BaseCallback):
@@ -300,7 +406,7 @@ class ConvergenceTracker(BaseCallback):
                         self.model.t -= dt
                         continue
                     else:
-                        self.logger.warning(f'Failed to converge (t={self.model.t}, iter={self.model.iter_elapsed})')
+                        self.logger.info(f'Failed to converge (t={self.model.t}, iter={self.model.iter_elapsed})')
                         break
         #self.model.iter_elapsed = iter_elapsed 
         # Enforce minimum depth

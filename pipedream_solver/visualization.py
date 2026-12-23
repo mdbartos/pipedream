@@ -29,8 +29,8 @@ def _plot_superlink_profile(self, k, ax, x_offset=0, im=[], superlink_kwargs={})
     _I = self._kI == k
     _Ik = self._Ik[(self._kI == k)[self._Ik]]
     _Ip1k = self._Ip1k[(self._kI == k)[self._Ip1k]]
-    _x_Ik = self.x_Ik[_Ik] + x_offset
-    _x_Ip1k = self.x_Ik[_Ip1k] + x_offset
+    _x_Ik = self._x_Ik[_Ik] + x_offset
+    _x_Ip1k = self._x_Ik[_Ip1k] + x_offset
     _h_Ik = self.h_Ik[_Ik]
     _h_Ip1k = self.h_Ik[_Ip1k]
     _z_Ik = self._z_inv_Ik[_Ik]
@@ -38,7 +38,6 @@ def _plot_superlink_profile(self, k, ax, x_offset=0, im=[], superlink_kwargs={})
     _z = self._z_inv_Ik[_I]
     _x = self._x_Ik[_I] + x_offset
     pj = ax.plot(_x, _z, c='0.25', alpha=0.75)
-    # im.append(pj)
     poly = np.dstack([np.column_stack([_x_Ik, _x_Ik, _x_Ip1k, _x_Ip1k]),
                       np.column_stack([_z_Ik, _z_Ik + _h_Ik,
                                        _z_Ip1k + _h_Ip1k, _z_Ip1k])])
@@ -84,7 +83,7 @@ def plot_profile(self, js, ax=None, width=1, superlink_kwargs={}, superjunction_
             x_offset += self._dx_k[k]
             zmin = self._z_inv_Ik[self._kI == k].min()
             hmax = (self._z_inv_Ik[self._kI == k]
-                    + self._h_Ik[self._kI == k]).max()
+                    + self.h_Ik[self._kI == k]).max()
             y_min = min(y_min, self._z_inv_j[j0], self._z_inv_j[j1], zmin)
             y_max = max(y_max, self.H_j[j0], self.H_j[j1], hmax)
     _plot_superjunction_profile(self, j1, ax=ax, x_offset=x_offset,

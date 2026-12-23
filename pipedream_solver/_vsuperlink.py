@@ -735,11 +735,11 @@ def numba_u_ik(_Q_ik, _A_ik, _A_ik_min, _u_ik):
         _Q_i = _Q_ik[i]
         _A_i = _A_ik[i]
         _A_i_min = _A_ik_min[i]
-        _u_ik[i] = _Q_i / (_A_i + _A_i_min**2 / _A_i)
-        #if _A_i > _A_i_min:
-        #    _u_ik[i] = _Q_i / _A_i
-        #else:
-        #    _u_ik[i] = 0.
+        #_u_ik[i] = _Q_i / (_A_i + _A_i_min**2 / _A_i)
+        if _A_i > _A_i_min:
+            _u_ik[i] = _Q_i / _A_i
+        else:
+            _u_ik[i] = 0.
     return _u_ik
 
 # NOTE: This writes to u_ik in place
@@ -2192,7 +2192,6 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     _dx_ik = params_stat.dx_ik
     _dx_uk = params_stat.dx_uk
     _dx_dk = params_stat.dx_dk
-    _sigma_ik = params_stat.sigma_ik
     _n_ik = params_stat.n_ik
     _n_uk = params_stat.n_uk
     _n_dk = params_stat.n_dk
@@ -2216,6 +2215,7 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     _h_dik = params_dyn.h_dik
     _u_ik = params_dyn.u_ik
     _u_Ik = params_dyn.u_Ik
+    _u_j = params_dyn.u_j
     _A_ik = params_dyn.A_ik
     _A_uk = params_dyn.A_uk
     _A_dk = params_dyn.A_dk
@@ -2224,8 +2224,15 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     _R_dk = params_dyn.R_dk
     _theta_uk = params_dyn.theta_uk
     _theta_dk = params_dyn.theta_dk
+    _sigma_ik = params_dyn.sigma_ik
+    _sigma_uk = params_dyn.sigma_uk
+    _sigma_dk = params_dyn.sigma_dk
     _Ik = indexers.Ik
     _Ip1k = indexers.Ip1k
+    _I_1k = indexers.I_1k
+    _I_Np1k = indexers.I_Np1k
+    _J_uk = indexers.J_uk
+    _J_dk = indexers.J_dk
     # Output variables
     _a_ik = coeffs.a_ik
     _b_ik = coeffs.b_ik
@@ -2253,9 +2260,8 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     # Compute momentum coefficients for upstream boundary
     # TODO: Use cached version
     _ctrl_uk = np.ones(NK, dtype=np.bool_)
-    _sigma_uk = _sigma_ik[_link_start]
-    #_a_uk[:] = np.zeros(NK, dtype=np.float64)
-    _c_uk[:] = numba_c_ik(_u_ik[_link_start], _sigma_uk)    # This actually seems to be more stable
+    _a_uk[:] = numba_a_ik(_u_j[_J_uk], _sigma_uk)
+    _c_uk[:] = numba_c_ik(_u_Ik[_I_1k], _sigma_uk)    # This actually seems to be more stable
     # TODO: _h_uk should be defined as the average, not just first link
     _b_uk[:] = numba_b_ik(_dx_uk, _dt, _n_uk, _Q_uk_next, _h_uik, _A_uk, _R_uk, _A_uk,
                         _C_uk, _a_uk, _c_uk, _ctrl_uk , _sigma_uk, _Sf_method_uk, g)
@@ -2264,9 +2270,8 @@ def link_coeffs(states, states_prev, params_stat, params_dyn, coeffs, indexers, 
     # Compute momentum coefficients for downstream boundary
     # TODO: Use cached version
     _ctrl_dk = np.ones(NK, dtype=np.bool_)
-    _sigma_dk = _sigma_ik[_link_end]
-    _a_dk[:] = numba_a_ik(_u_ik[_link_end], _sigma_dk)    # This actually seems to be more stable
-    #_c_dk[:] = np.zeros(NK, dtype=np.float64)
+    _a_dk[:] = numba_a_ik(_u_Ik[_I_Np1k], _sigma_dk)    # This actually seems to be more stable
+    _c_dk[:] = numba_c_ik(_u_j[_J_dk], _sigma_dk)
     _b_dk[:] = numba_b_ik(_dx_dk, _dt, _n_dk, _Q_dk_next, _h_dik, _A_dk, _R_dk, _A_dk,
                         _C_dk, _a_dk, _c_dk, _ctrl_dk , _sigma_dk, _Sf_method_dk, g)
     _P_dk[:] = numba_P_ik(_Q_dk_prev, _dx_dk, _dt, _A_dk, _A_dk_min, _S_o_dk, _sigma_dk, g)
@@ -3099,7 +3104,7 @@ def compute_step_ratio(dx, states, coeffs, indexers, matrices, _is_start, _is_en
     step_ratio = max(beta_I, beta_j)
     return step_ratio
  
-@njit
+@njit(cache=True)
 def numba_interpolate_junction_geometries(_B_Ik, _A_Ik, _B_uik, _B_dik, _A_uik, _A_dik, 
                                           _B_duk, _A_duk, _B_udk, _A_udk, 
                                           _kI, _forward_I_i, _backward_I_i, _is_start, _is_end):
@@ -3123,7 +3128,7 @@ def numba_interpolate_junction_geometries(_B_Ik, _A_Ik, _B_uik, _B_dik, _A_uik, 
             _A_Ik[I] = (_A_dik[im1] + _A_uik[i]) / 2.
     return 1
 
-@njit
+@njit(cache=True)
 def interpolate_junction_geometries(params_dyn, indexers, _is_start, _is_end):
     # Import instance variables
     params_dyn = params_dyn[0]
@@ -3147,14 +3152,16 @@ def interpolate_junction_geometries(params_dyn, indexers, _is_start, _is_end):
                                           _B_duk, _A_duk, _B_udk, _A_udk, 
                                           _kI, _forward_I_i, _backward_I_i, _is_start, _is_end) 
 
-@njit
-def compute_froude_numbers(states, params_stat, params_dyn, indexers):
+@njit(cache=True)
+def compute_froude_numbers(states, inputs, params_stat, params_dyn, indexers, bc):
     states = states[0]
+    inputs = inputs[0]
     params_stat = params_stat[0]
     params_dyn = params_dyn[0]
     indexers = indexers[0]
     H_j = states.H_j
     h_Ik = states.h_Ik
+    H_bc = inputs.H_bc
     _z_inv_j = params_stat.z_inv_j
     _z_inv_Ik = params_stat.z_inv_Ik
     _z_inv_uk = params_stat.z_inv_uk
@@ -3188,13 +3195,54 @@ def compute_froude_numbers(states, params_stat, params_dyn, indexers):
     _Fr_uk[:] = _u_uk * np.sqrt(_B_uk) / np.sqrt(9.81 * _A_uk)
     _Fr_dk[:] = _u_dk * np.sqrt(_B_dk) / np.sqrt(9.81 * _A_dk)
     # Set to critical if overflow
-    _Fr_uk[H_j[_J_uk] < _z_inv_uk] = -1.
-    _Fr_dk[_z_inv_dk > H_j[_J_dk]] = 1.
-    # TODO: Not sure about indexing of junction depth here
-    _Fr_uk[_z_inv_j[_J_uk] > h_Ik[_I_1k] + _z_inv_Ik[_I_1k]] = 1.
-    _Fr_dk[h_Ik[_I_Np1k] + _z_inv_Ik[_I_Np1k] < _z_inv_j[_J_dk]] = -1.
+    # TODO: Not sure about indexing of junction depth here; z_inv_dk vs. z_inv_Ik[I_Np1k] is ambiguous
+    fwd_waterfall_uk = _z_inv_j[_J_uk] > h_Ik[_I_1k] + _z_inv_Ik[_I_1k]
+    fwd_waterfall_dk = _z_inv_dk > H_j[_J_dk]
+    bwd_waterfall_uk = H_j[_J_uk] < _z_inv_uk
+    bwd_waterfall_dk = h_Ik[_I_Np1k] + _z_inv_Ik[_I_Np1k] < _z_inv_j[_J_dk]
+    _Fr_uk[fwd_waterfall_uk] = 1.
+    _Fr_uk[bwd_waterfall_uk] = -1.
+    _Fr_dk[fwd_waterfall_dk] = 1.
+    _Fr_dk[bwd_waterfall_dk] = -1.
+    # TODO: Not sure if this is needed
+    _Fr_Ik[_I_1k[fwd_waterfall_uk]] = 1.
+    _Fr_Ik[_I_1k[bwd_waterfall_uk]] = -1.
+    _Fr_Ik[_I_Np1k[fwd_waterfall_dk]] = 1.
+    _Fr_Ik[_I_Np1k[bwd_waterfall_dk]] = -1.
+    # TODO: May need to set froude number of most downstream junction to critical when uk/dk is critical
+    # TODO: May need to set froude number to critical when boundary condition is active
+    fwd_waterfall_bc_dk = (_z_inv_dk + h_Ik[_I_Np1k] > H_bc[_J_dk]) & (bc[_J_dk])
+    bwd_waterfall_bc_dk = (_z_inv_dk + h_Ik[_I_Np1k] <= H_bc[_J_dk]) & (bc[_J_dk])
+    fwd_waterfall_bc_uk = (_z_inv_dk + h_Ik[_I_1k] < H_bc[_J_uk]) & (bc[_J_uk])
+    bwd_waterfall_bc_uk = (_z_inv_uk + h_Ik[_I_1k] >= H_bc[_J_uk]) & (bc[_J_uk])
+    _Fr_dk[fwd_waterfall_bc_dk] = 1.
+    _Fr_dk[bwd_waterfall_bc_dk] = -1.
+    _Fr_uk[fwd_waterfall_bc_uk] = 1.
+    _Fr_uk[bwd_waterfall_bc_uk] = -1.
+    # TODO: Not sure if this is needed
+    _Fr_Ik[_I_1k[fwd_waterfall_bc_uk]] = 1.
+    _Fr_Ik[_I_1k[bwd_waterfall_bc_uk]] = -1.
+    _Fr_Ik[_I_Np1k[fwd_waterfall_bc_dk]] = 1.
+    _Fr_Ik[_I_Np1k[bwd_waterfall_bc_dk]] = -1.
 
-@njit
+@njit(cache=True)
+def compute_inertial_damping(params_dyn):
+    params_dyn = params_dyn[0]
+    #_Fr_ik = params_dyn.Fr_ik
+    #_Fr_uk = params_dyn.Fr_uk
+    #_Fr_dk = params_dyn.Fr_dk
+    _sigma_ik = params_dyn.sigma_ik
+    _sigma_uk = params_dyn.sigma_uk
+    _sigma_dk = params_dyn.sigma_dk
+    #_Fr_t = 0.8
+    #_sigma_ik[:] = np.maximum(1 - _Fr_ik**4, 0.)
+    #_sigma_uk[:] = np.maximum(1 - _Fr_uk**4, 0.)
+    #_sigma_dk[:] = np.maximum(1 - _Fr_dk**4, 0.)
+    _sigma_ik[:] = 1.
+    _sigma_uk[:] = 1.
+    _sigma_dk[:] = 1.
+
+@njit(cache=True)
 def froude_weight(Fr):
     if Fr >= 1:
         return 1.
@@ -3203,7 +3251,7 @@ def froude_weight(Fr):
     else:
         return 0.5 * (1 + Fr)
 
-@njit
+@njit(cache=True)
 def interpolate_depths_at_links(states, params_stat, params_dyn, indexers):
     states = states[0]
     params_stat = params_stat[0]
@@ -3231,7 +3279,7 @@ def interpolate_depths_at_links(states, params_stat, params_dyn, indexers):
         z_i = a * z_I + (1 - a) * z_Ip1
         _h_ik[i] = max(eta_i - z_i, 1e-5)
 
-@njit
+@njit(cache=True)
 def interpolate_depths_at_superlink_ends(states, params_stat, params_dyn, indexers):
     states = states[0]
     params_stat = params_stat[0]
@@ -3279,7 +3327,7 @@ def interpolate_depths_at_superlink_ends(states, params_stat, params_dyn, indexe
         z_d = a * z_ud + (1 - a) * z_dd
         _h_dik[k] = max(eta_d - z_d, 1e-5)
 
-@njit
+@njit(cache=True)
 def interpolate_velocities_at_junctions(states, params_stat, params_dyn, indexers,
                                         _is_start, _is_end):
     states = states[0]
@@ -3301,9 +3349,9 @@ def interpolate_velocities_at_junctions(states, params_stat, params_dyn, indexer
         Fr_I = _Fr_Ik[I]
         h_I = h_Ik[I]
         a = froude_weight(Fr_I)
-        #if h_I <= 1e-5:
-        #    u_Ik[I] = 0.
-        if _is_start[I]:
+        if h_I <= 1e-5:
+            u_Ik[I] = 0.
+        elif _is_start[I]:
             i = _forward_I_i[I]
             u_Ik[I] = a * u_uk[k] + (1 - a) * u_ik[i]
         elif _is_end[I]:
