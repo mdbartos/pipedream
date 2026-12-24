@@ -1508,6 +1508,43 @@ class nSuperLink(SuperLink):
         self._Q_ik = _Q_ik
         self._h_Ik = _h_Ik
 
+    def solve_internals_nnls(self):
+        """
+        Non-negative least-squares internal depths: the same answer as
+        SuperLink.solve_internals_nnls, without a Python loop over superlinks.
+        """
+        _h_uk, _h_dk = self._h_uk, self._h_dk
+        _ki = self._ki
+        _not_end = ~self._is_end
+        nk = self.nk.astype(np.int64)
+        _i_1k = self._i_1k.astype(np.int64)
+        _I_1k = self._I_1k.astype(np.int64)
+        _U_Ik = np.ascontiguousarray(self._U_Ik, dtype=np.float64)
+        _X_Ik = np.ascontiguousarray(self._X_Ik, dtype=np.float64)
+        _h_Ik = np.ascontiguousarray(self._h_Ik, dtype=np.float64)
+        _b = (-self._W_Ik[_not_end] * _h_uk[_ki] + self._Z_Ik[_not_end] * _h_dk[_ki]
+              + self._Y_Ik[_not_end] - self._V_Ik[_not_end])
+        _b[self._link_start] += _X_Ik[self._is_start] * _h_uk
+        _b[self._link_end] -= _U_Ik[self._is_penult] * _h_dk
+        unsolved = np.zeros(self.NK, dtype=np.bool_)
+        numba_bidiagonal_depths(nk, _i_1k, _I_1k, _U_Ik, _X_Ik, _b, _h_Ik, unsolved)
+        if unsolved.any():
+            numba_nonnegative_depths(nk, _i_1k, _I_1k, _U_Ik, _X_Ik, _b, _h_Ik, unsolved)
+        # Anything that did not settle (a singular matrix) goes to scipy
+        for k in np.flatnonzero(unsolved):
+            n, i, I = nk[k], _i_1k[k], _I_1k[k]
+            Ak = np.zeros((n, n - 1))
+            Ak.flat[::n] = _U_Ik[I:I + n - 1]
+            Ak.flat[n - 1::n] = -_X_Ik[I + 1:I + n]
+            _h_Ik[I + 1:I + n] = scipy.optimize.nnls(Ak, _b[i:i + n])[0]
+        # Set depths at upstream and downstream ends
+        _h_Ik[self._is_start] = _h_uk
+        _h_Ik[self._is_end] = _h_dk
+        self._h_Ik = _h_Ik
+        # Solve for flows using new depths
+        Q_ik_b, Q_ik_f = self.superlink_flow_from_recurrence()
+        self._Q_ik = (Q_ik_b + Q_ik_f) / 2
+
     def superlink_flow_from_recurrence(self):
         # Import instance variables
         _h_Ik = self._h_Ik
@@ -3209,3 +3246,128 @@ def numba_reposition_junctions(_x_Ik, _z_inv_Ik, _h_Ik, _dx_ik, _Q_ik, _H_dk,
                 _Q_i[pos_prev - 1] = (1 - r) * _Q_i[pos_prev - 1] + r * _Q_i[pos_prev]
                 _Q_ik[_i_1:_i_end] = _Q_i[ix]
 
+@njit
+def numba_bidiagonal_depths(nk, i1, I1, U, X, b, h, bad):
+    """
+    Least-squares internal depths of each superlink, by Givens rotations on its
+    bidiagonal matrix. bad[k] is set where a depth comes out negative (or the
+    matrix is singular), and h is left as it was there.
+    """
+    for k in range(len(nk)):
+        n = nk[k]
+        m = n - 1
+        bad[k] = False
+        if m < 1:
+            continue
+        R, S, y = np.zeros(m), np.zeros(m), np.zeros(m)
+        d, r = U[I1[k]], b[i1[k]]
+        for j in range(m):
+            x = -X[I1[k] + 1 + j]
+            u = U[I1[k] + 1 + j] if j < m - 1 else 0.0
+            e = b[i1[k] + 1 + j]
+            q = np.hypot(d, x)
+            if not q > 0.0:
+                bad[k] = True
+                break
+            c, s = d / q, x / q
+            R[j], S[j], y[j] = q, s * u, c * r + s * e
+            d, r = c * u, c * e - s * r
+        if bad[k]:
+            continue
+        for j in range(m - 1, -1, -1):
+            y[j] = (y[j] - (S[j] * y[j + 1] if j < m - 1 else 0.0)) / R[j]
+            if not y[j] >= 0.0:
+                bad[k] = True
+                break
+        if not bad[k]:
+            for j in range(m):
+                h[I1[k] + 1 + j] = y[j]
+
+@njit
+def numba_wet_subset_solve(g, e, rhs, on, z):
+    """
+    Solve (A'A) z = rhs over the junctions switched on. A'A is tridiagonal: g is
+    its diagonal, e the entries beside it. False if it is singular.
+    """
+    m = len(g)
+    c, prev = np.zeros(m), -1
+    for j in range(m):
+        z[j] = 0.0
+        if not on[j]:
+            continue
+        w = e[j - 1] if prev == j - 1 and j > 0 else 0.0
+        d = g[j] - (w * c[prev] if w != 0.0 else 0.0)
+        if not d > 0.0:
+            return False
+        c[j] = e[j] / d if j < m - 1 else 0.0
+        z[j] = (rhs[j] - (w * z[prev] if w != 0.0 else 0.0)) / d
+        prev = j
+    for j in range(m - 2, -1, -1):
+        if on[j] and on[j + 1]:
+            z[j] -= c[j] * z[j + 1]
+    return True
+
+@njit
+def numba_nonnegative_depths(nk, i1, I1, U, X, b, h, bad):
+    """
+    Non-negative least-squares internal depths of the superlinks marked in bad, by
+    the active-set method of Lawson & Hanson (1974), as scipy.optimize.nnls.
+    bad[k] is cleared where it settles.
+    """
+    for k in range(len(nk)):
+        if not bad[k]:
+            continue
+        m = nk[k] - 1
+        a, u, v, y = I1[k] + 1, U[I1[k]:I1[k] + m], X[I1[k] + 1:I1[k] + 1 + m], b[i1[k]:i1[k] + m + 1]
+        g, e = u * u + v * v, np.zeros(m)          # column j of A: u[j] in row j, -v[j] in row j + 1
+        for j in range(m - 1):
+            e[j] = -v[j] * u[j + 1]
+        x, z, f, on = np.zeros(m), np.zeros(m), np.zeros(m), np.zeros(m, dtype=np.bool_)
+        z2, tol, done, ok = np.zeros(m), np.zeros(m), False, True
+        for _ in range(6 * m + 6):
+            for j in range(m):                     # f = A'(y - A x)
+                r0 = y[j] - u[j] * x[j] + (v[j - 1] * x[j - 1] if j > 0 else 0.0)
+                r1 = y[j + 1] + v[j] * x[j] - (u[j + 1] * x[j + 1] if j < m - 1 else 0.0)
+                f[j] = u[j] * r0 - v[j] * r1
+                # what rounding alone can make of f[j], from the numbers in ITS two rows: a
+                # sub-reach's coefficients can be 1e-20 of its neighbour's and still hold water
+                s0 = abs(y[j]) + abs(u[j] * x[j]) + (abs(v[j - 1] * x[j - 1]) if j > 0 else 0.0)
+                s1 = abs(y[j + 1]) + abs(v[j] * x[j]) + (abs(u[j + 1] * x[j + 1]) if j < m - 1 else 0.0)
+                tol[j] = 1e-15 * (abs(u[j]) * s0 + abs(v[j]) * s1)
+            t, top = -1, 0.0
+            for j in range(m):
+                if not on[j] and f[j] > tol[j] and f[j] / np.sqrt(g[j]) > top:
+                    t, top = j, f[j] / np.sqrt(g[j])
+            if t < 0:
+                # finished: one refinement of the wet junctions, then done
+                ok = numba_wet_subset_solve(g, e, f, on, z2)
+                if ok:
+                    for j in range(m):
+                        x[j] = max(x[j] + z2[j], 0.0) if on[j] else 0.0
+                done = True
+                break
+            on[t] = True
+            while True:
+                ok = numba_wet_subset_solve(g, e, u * y[:-1] - v * y[1:], on, z)
+                if not ok:
+                    break
+                step, hit = 1.0, -1
+                for j in range(m):
+                    if on[j] and z[j] <= 0.0:
+                        q = x[j] / (x[j] - z[j]) if x[j] > z[j] else 0.0
+                        if q < step or hit < 0:
+                            step, hit = q, j
+                for j in range(m):
+                    x[j] = x[j] + step * (z[j] - x[j]) if on[j] else 0.0
+                if hit < 0:
+                    break
+                x[hit], on[hit] = 0.0, False
+                for j in range(m):
+                    if on[j] and x[j] <= 0.0:
+                        x[j], on[j] = 0.0, False
+            if not ok:
+                break
+        if done and ok:
+            bad[k] = False
+            for j in range(m):
+                h[a + j] = x[j]
