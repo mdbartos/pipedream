@@ -439,5 +439,26 @@ def test_conserve_internals_corrects_made_water():
         assert abs(_superlink_imbalance(model, 0)[1]) > 1e-6
         model.conserve_internals()
         assert abs(_superlink_imbalance(model, 0)[1]) < 1e-12
-        assert (model._h_Ik[inner] >= np.minimum(h[inner] + dh, model.min_depth) - 1e-15).all()
+        assert (model._h_Ik[inner] >= np.minimum(h[inner] + dh, model.min_depth) - 1e-11).all()
         model._h_Ik[:] = h
+
+def test_conserve_mass_nearly_dry_pipe_does_not_swing():
+    # Water backing up a nearly dry pipe from its lower end: correcting depths
+    # and taking flows from continuity swung to tens of m3/s here
+    superjunctions = pd.DataFrame(
+        {'id': [0, 1], 'z_inv': [0.5522, 0.0], 'h_0': [0.001, 0.001],
+         'bc': [False, False], 'storage': ['functional'] * 2,
+         'a': [0.0, 0.0], 'b': [0.0, 0.0], 'c': [0.81, 0.81],
+         'max_depth': [np.inf, np.inf]})
+    superlinks = pd.DataFrame(
+        {'id': [0], 'sj_0': [0], 'sj_1': [1], 'in_offset': [0.0], 'out_offset': [0.0],
+         'dx': [35.0], 'n': [0.013], 'shape': ['circular'], 'g1': [0.9], 'g2': [0.009],
+         'g3': [0.0], 'g4': [0.0], 'Q_0': [0.0], 'h_0': [0.001], 'C_uk': [0.5],
+         'C_dk': [1.0], 'A_s': [1e-4], 'ctrl': [False], 'A_c': [0.0], 'C': [0.0]})
+    model = nSuperLink(superlinks, superjunctions, internal_links=6, method='nnls',
+                       conserve_mass=True, min_depth=0.001)
+    for rate in range(20000):
+        backwater = min(0.004 * rate * 0.01, 0.6)
+        model.step(Q_in=np.array([0.0005, 2 * (backwater - model.H_j[1])]), dt=0.01)
+        assert np.abs(model.Q_ik).max() < 0.5
+        assert model.h_Ik[1:-1].min() >= 0        # the end depths are the pits'

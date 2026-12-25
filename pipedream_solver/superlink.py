@@ -3433,9 +3433,19 @@ class SuperLink():
         """
         Correct each superlink's internal depths and flows so that it conserves
         water exactly (see `conserve_mass`).
+
+        With the end depths and end flows known, momentum on the links between
+        them and continuity at every junction are as many equations as unknowns,
+        so both are met at once: continuity gives each depth in terms of the
+        flows either side of it, which leaves one tridiagonal system for the
+        flows. A junction that would be emptied has the flows leaving it cut back
+        to the water it holds. Correcting the depths alone and then taking the
+        flows from continuity swung to tens of m3/s in nearly dry pipes.
         """
-        _E_Ik = self._E_Ik
-        _D_Ik = self._D_Ik
+        g = 9.81
+        _a_ik, _b_ik, _c_ik = self._a_ik, self._b_ik, self._c_ik
+        _P_ik, _A_ik = self._P_ik, self._A_ik
+        _E_Ik, _D_Ik = self._E_Ik, self._D_Ik
         _h_Ik = self._h_Ik
         _Q_ik = self._Q_ik
         _Q_uk = self._Q_uk
@@ -3443,34 +3453,68 @@ class SuperLink():
         min_depth = self.min_depth
         for k in range(self.NK):
             n = int(self.nk[k])
-            I_1 = int(self._I_1k[k])
-            i_1 = int(self._i_1k[k])
-            I = np.arange(I_1, I_1 + n + 1)
-            inner = I[1:-1]
-            # No depth goes below min_depth, or below where the solve left it
-            floor = np.minimum(_h_Ik[inner], min_depth)
-            # Water made by this step: storage change minus net end inflow
-            for _ in range(3):
-                excess = (np.sum(_E_Ik[I] * _h_Ik[I] - _D_Ik[I])
-                          - (_Q_uk[k] - _Q_dk[k]))
-                if (inner.size == 0) or (abs(excess) < 1e-15):
+            i = int(self._i_1k[k])
+            I = int(self._I_1k[k])
+            if n < 2:
+                _Q_ik[i] = (_Q_uk[k] + _Q_dk[k]) / 2
+                continue
+            E = _E_Ik[I:I + n + 1]
+            D = _D_Ik[I:I + n + 1]
+            h = _h_Ik[I:I + n + 1].copy()
+            q = np.zeros(n)
+            q[0] = _Q_uk[k] - (E[0] * h[0] - D[0])
+            q[n - 1] = _Q_dk[k] + E[n] * h[n] - D[n]
+            m = n - 2
+            if m > 0:
+                ab = np.zeros((3, m))
+                l = np.arange(i + 1, i + n - 1)
+                u = g * _A_ik[l] / E[1:n - 1]
+                v = g * _A_ik[l] / E[2:n]
+                lo, up = _a_ik[l] - u, _c_ik[l] - v
+                r = _P_ik[l] + u * D[1:n - 1] - v * D[2:n]
+                r[0] -= lo[0] * q[0]
+                r[-1] -= up[-1] * q[n - 1]
+                ab[0, 1:] = up[:-1]
+                ab[1] = _b_ik[l] + u + v
+                ab[2, :-1] = lo[1:]
+                q[1:n - 1] = scipy.linalg.solve_banded((1, 1), ab, r)
+            # No junction gives more water than it holds above min_depth
+            for _ in range(2 * n):
+                cut = False
+                for j in range(1, n):
+                    keep = min(max(D[j] / E[j], 0.), min_depth)
+                    have = D[j] - E[j] * keep + max(q[j - 1], 0.) + max(-q[j], 0.)
+                    back = -q[j - 1] if (q[j - 1] < 0 and j > 1) else 0.
+                    on = q[j] if (q[j] > 0 and j < n - 1) else 0.
+                    ends = ((max(-q[0], 0.) if j == 1 else 0.)
+                            + (max(q[n - 1], 0.) if j == n - 1 else 0.))
+                    if back + on > 0 and back + on + ends > have * (1 + 1e-12) + 1e-15:
+                        f = max(have - ends, 0.) / (back + on)
+                        if back > 0:
+                            q[j - 1] *= f
+                        if on > 0:
+                            q[j] *= f
+                        cut = True
+                if not cut:
                     break
-                if excess > 0:
-                    # Take it back only from junctions that hold some
-                    w = _E_Ik[inner] * np.maximum(_h_Ik[inner] - floor, 0.)
-                else:
-                    w = _E_Ik[inner].copy()
-                if w.sum() <= 0:
-                    break
-                _h_Ik[inner] = np.maximum(_h_Ik[inner]
-                                          - excess * (w / w.sum()) / _E_Ik[inner],
-                                          floor)
-            # Internal flows from each junction's continuity
-            r = _E_Ik[I] * _h_Ik[I] - _D_Ik[I]
-            q = _Q_uk[k]
+            h[1:n] = (D[1:n] + q[:-1] - q[1:]) / E[1:n]
+            # An end that took more than the junction beside it held is made up
+            # from the nearest junctions that have some
+            for j in range(1, n):
+                if h[j] < 0:
+                    short = -h[j] * E[j]
+                    h[j] = 0.
+                    for step in range(1, n):
+                        for o in (j - step, j + step):
+                            if 0 < o < n and short > 0 and h[o] > 0:
+                                take = min(short, h[o] * E[o])
+                                h[o] -= take / E[o]
+                                short -= take
+            _h_Ik[I:I + n + 1] = h
+            flow = _Q_uk[k]
             for j in range(n):
-                q = q - r[j]
-                _Q_ik[i_1 + j] = q
+                flow -= E[j] * h[j] - D[j]
+                _Q_ik[i + j] = flow
         self._h_Ik = _h_Ik
         self._Q_ik = _Q_ik
 
