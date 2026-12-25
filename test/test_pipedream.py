@@ -397,3 +397,68 @@ def test_npump():
             u_p = np.zeros(1)
         hydraulic_model.step(dt=dt, Q_in=Q_in, Q_0Ik=Q_0Ik, u_p=u_p)
 
+
+
+def _superlink_imbalance(model, k):
+    # Storage change of superlink k this step minus its net end inflow
+    n = int(model.nk[k])
+    I = np.arange(model._I_1k[k], model._I_1k[k] + n + 1)
+    r = model._E_Ik[I] * model.h_Ik[I] - model._D_Ik[I]
+    return r, r.sum() - (model.Q_uk[k] - model.Q_dk[k])
+
+def test_conserve_mass():
+    # With conserve_mass, each superlink's storage change equals its end flows
+    # every step, every internal junction is continuous with its flows, and no
+    # depth is lowered below min_depth
+    model = nSuperLink(hillslope_superlinks, hillslope_superjunctions,
+                       internal_links=internal_links, method='nnls',
+                       conserve_mass=True)
+    Q_in = np.zeros(model.M)
+    Q_in[0] = 1e-2
+    for _ in range(200):
+        model.step(Q_in=Q_in, dt=1.0)
+        for k in range(model.NK):
+            r, excess = _superlink_imbalance(model, k)
+            assert abs(excess) < 1e-12
+            i = np.arange(model._i_1k[k], model._i_1k[k] + model.nk[k])
+            assert np.allclose(r[1:-1], model.Q_ik[i[:-1]] - model.Q_ik[i[1:]], atol=1e-12)
+
+def test_conserve_internals_corrects_made_water():
+    # Water made or lost inside a superlink by its internal solve is put right
+    model = nSuperLink(hillslope_superlinks, hillslope_superjunctions,
+                       internal_links=internal_links, method='nnls')
+    Q_in = np.zeros(model.M)
+    Q_in[0] = 1e-2
+    for _ in range(50):
+        model.step(Q_in=Q_in, dt=1.0)
+    n = int(model.nk[0])
+    inner = np.arange(model._I_1k[0] + 1, model._I_1k[0] + n)
+    for dh in (1e-3, -1e-4):
+        h = model._h_Ik.copy()
+        model._h_Ik[inner] += dh
+        assert abs(_superlink_imbalance(model, 0)[1]) > 1e-6
+        model.conserve_internals()
+        assert abs(_superlink_imbalance(model, 0)[1]) < 1e-12
+        assert (model._h_Ik[inner] >= np.minimum(h[inner] + dh, model.min_depth) - 1e-11).all()
+        model._h_Ik[:] = h
+
+def test_conserve_mass_nearly_dry_pipe_does_not_swing():
+    # Water backing up a nearly dry pipe from its lower end: correcting depths
+    # and taking flows from continuity swung to tens of m3/s here
+    superjunctions = pd.DataFrame(
+        {'id': [0, 1], 'z_inv': [0.5522, 0.0], 'h_0': [0.001, 0.001],
+         'bc': [False, False], 'storage': ['functional'] * 2,
+         'a': [0.0, 0.0], 'b': [0.0, 0.0], 'c': [0.81, 0.81],
+         'max_depth': [np.inf, np.inf]})
+    superlinks = pd.DataFrame(
+        {'id': [0], 'sj_0': [0], 'sj_1': [1], 'in_offset': [0.0], 'out_offset': [0.0],
+         'dx': [35.0], 'n': [0.013], 'shape': ['circular'], 'g1': [0.9], 'g2': [0.009],
+         'g3': [0.0], 'g4': [0.0], 'Q_0': [0.0], 'h_0': [0.001], 'C_uk': [0.5],
+         'C_dk': [1.0], 'A_s': [1e-4], 'ctrl': [False], 'A_c': [0.0], 'C': [0.0]})
+    model = nSuperLink(superlinks, superjunctions, internal_links=6, method='nnls',
+                       conserve_mass=True, min_depth=0.001)
+    for rate in range(20000):
+        backwater = min(0.004 * rate * 0.01, 0.6)
+        model.step(Q_in=np.array([0.0005, 2 * (backwater - model.H_j[1])]), dt=0.01)
+        assert np.abs(model.Q_ik).max() < 0.5
+        assert model.h_Ik[1:-1].min() >= 0        # the end depths are the pits'

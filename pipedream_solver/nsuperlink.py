@@ -288,13 +288,15 @@ class nSuperLink(SuperLink):
                  dt=60, sparse=False, min_depth=1e-5, method='b',
                  inertial_damping=False, bc_method='z',
                  exit_hydraulics=False, auto_permute=False,
-                 end_length=None, end_method='b', internal_links=4, mobile_elements=False):
+                 end_length=None, end_method='b', internal_links=4, mobile_elements=False,
+                 conserve_mass=False):
         super().__init__(superlinks, superjunctions,
                          links, junctions, transects, storages,
                          orifices, weirs, pumps, dt, sparse,
                          min_depth, method, inertial_damping,
                          bc_method, exit_hydraulics, auto_permute,
-                         end_length, end_method, internal_links, mobile_elements)
+                         end_length, end_method, internal_links, mobile_elements,
+                         conserve_mass)
 
     def configure_hydraulic_geometry(self):
         """
